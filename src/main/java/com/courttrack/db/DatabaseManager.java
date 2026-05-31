@@ -16,7 +16,7 @@ public class DatabaseManager {
     private static final String DB_URL = "jdbc:h2:file:" + DB_DIR + "/" + DB_NAME + ";MODE=MySQL";
     private static DatabaseManager instance;
 
-    private static String getDataDir() {
+    public static String getDataDir() {
         String os = System.getProperty("os.name").toLowerCase();
         if (os.contains("win")) {
             String localAppData = System.getenv("LOCALAPPDATA");

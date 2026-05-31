@@ -41,17 +41,23 @@ public class CaseDetailView {
     private final ThemeManager tm = ThemeManager.getInstance();
     private final Runnable onBack;
     private final Consumer<Person> onViewPerson;
+    private final Consumer<CourtCase> onEnterBenchMode;
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd MMM yyyy");
 
     public CaseDetailView(CourtCase courtCase, Runnable onBack) {
-        this(courtCase, onBack, null);
+        this(courtCase, onBack, null, null);
     }
 
     public CaseDetailView(CourtCase courtCase, Runnable onBack, Consumer<Person> onViewPerson) {
+        this(courtCase, onBack, onViewPerson, null);
+    }
+
+    public CaseDetailView(CourtCase courtCase, Runnable onBack, Consumer<Person> onViewPerson, Consumer<CourtCase> onEnterBenchMode) {
         this.courtCase = courtCase;
         this.onBack = onBack;
         this.onViewPerson = onViewPerson;
+        this.onEnterBenchMode = onEnterBenchMode;
         this.root = new VBox(0);
         populateUI(courtCase);
     }
@@ -131,7 +137,25 @@ public class CaseDetailView {
         """, tm.accentRed(), tm.accentRed()));
         deleteBtn.setOnAction(e -> handleDelete(caseRef));
 
-        topBar.getChildren().addAll(backBtn, topSpacer, deleteBtn, transitionBtn, editBtn);
+        if (onEnterBenchMode != null) {
+            Button benchBtn = new Button("Bench Mode");
+            FontIcon benchIcon = new FontIcon(Feather.SHIELD);
+            benchIcon.setIconSize(14);
+            benchIcon.setIconColor(Color.WHITE);
+            benchBtn.setGraphic(benchIcon);
+            benchBtn.setStyle(String.format("""
+                -fx-background-color: %s;
+                -fx-text-fill: white;
+                -fx-border-radius: 6;
+                -fx-background-radius: 6;
+                -fx-padding: 6 12;
+                -fx-cursor: hand;
+            """, tm.accentPurple()));
+            benchBtn.setOnAction(e -> onEnterBenchMode.accept(caseRef));
+            topBar.getChildren().addAll(backBtn, topSpacer, deleteBtn, transitionBtn, benchBtn, editBtn);
+        } else {
+            topBar.getChildren().addAll(backBtn, topSpacer, deleteBtn, transitionBtn, editBtn);
+        }
         content.getChildren().add(topBar);
 
         // --- Header ---

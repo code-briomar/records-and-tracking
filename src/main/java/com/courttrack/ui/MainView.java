@@ -81,6 +81,7 @@ public class MainView {
     private CaseListView cachedCases;
     private OffenderListView cachedOffenders;
     private ReportsView cachedReports;
+    private BenchModeView cachedBenchMode;
 
     public MainView(String username, Runnable onLogout) {
         this.username = username;
@@ -192,7 +193,8 @@ public class MainView {
                 createNavButton("Dashboard", "dashboard", Feather.HOME),
                 createNavButton("Cases", "cases", Feather.FOLDER),
                 createNavButton("Offenders", "offenders", Feather.USERS),
-                createNavButton("Reports", "reports", Feather.BAR_CHART_2));
+                createNavButton("Reports", "reports", Feather.BAR_CHART_2),
+                createNavButton("Bench Mode", "bench_mode", Feather.SHIELD));
 
         Region spacer = new Region();
         VBox.setVgrow(spacer, Priority.ALWAYS);
@@ -413,6 +415,7 @@ public class MainView {
             case "cases" -> 1;
             case "offenders" -> 2;
             case "reports" -> 3;
+            case "bench_mode" -> 4;
             default -> 0;
         };
         if (idx < navButtons.size()) {
@@ -647,7 +650,9 @@ public class MainView {
         addShortcutRow(shortcutsGrid, 3, "Ctrl + 1",         "Go to Dashboard");
         addShortcutRow(shortcutsGrid, 4, "Ctrl + 2",         "Go to Cases");
         addShortcutRow(shortcutsGrid, 5, "Ctrl + 3",         "Go to Persons");
-        addShortcutRow(shortcutsGrid, 6, "Escape",           "Back / Close detail");
+        addShortcutRow(shortcutsGrid, 6, "Ctrl + 4",         "Go to Reports");
+        addShortcutRow(shortcutsGrid, 7, "Ctrl + 5",         "Go to Bench Mode");
+        addShortcutRow(shortcutsGrid, 8, "Escape",           "Back / Close detail");
         kbBody.getChildren().add(shortcutsGrid);
 
         // ================================================================
@@ -829,6 +834,9 @@ public class MainView {
             cachedCases = new CaseListView(this::showCaseDetail);
             cachedOffenders = new OffenderListView(this::showPersonDetail);
             cachedReports = new ReportsView(this::showCaseDetail);
+            cachedBenchMode = new BenchModeView(this::showCaseDetail, () -> {
+                navigateTo(previousPage != null && !previousPage.equals("bench_mode") ? previousPage : "dashboard");
+            });
 
             cachedDashboard.getRoot().setVisible(false);
             cachedDashboard.getRoot().setManaged(false);
@@ -838,12 +846,15 @@ public class MainView {
             cachedOffenders.getRoot().setManaged(false);
             cachedReports.getRoot().setVisible(false);
             cachedReports.getRoot().setManaged(false);
+            cachedBenchMode.getRoot().setVisible(false);
+            cachedBenchMode.getRoot().setManaged(false);
 
             contentArea.getChildren().addAll(
                     cachedDashboard.getRoot(),
                     cachedCases.getRoot(),
                     cachedOffenders.getRoot(),
-                    cachedReports.getRoot());
+                    cachedReports.getRoot(),
+                    cachedBenchMode.getRoot());
         }
 
         cachedDashboard.getRoot().setVisible(false);
@@ -855,6 +866,16 @@ public class MainView {
         if (cachedReports != null) {
             cachedReports.getRoot().setVisible(false);
             cachedReports.getRoot().setManaged(false);
+        }
+        if (cachedBenchMode != null) {
+            cachedBenchMode.getRoot().setVisible(false);
+            cachedBenchMode.getRoot().setManaged(false);
+        }
+
+        if ("bench_mode".equals(page)) {
+            root.setLeft(null);
+        } else {
+            root.setLeft(sidebar);
         }
 
         switch (page) {
@@ -877,6 +898,11 @@ public class MainView {
                 cachedReports.getRoot().setVisible(true);
                 cachedReports.getRoot().setManaged(true);
                 cachedReports.refresh();
+            }
+            case "bench_mode" -> {
+                cachedBenchMode.getRoot().setVisible(true);
+                cachedBenchMode.getRoot().setManaged(true);
+                cachedBenchMode.refresh();
             }
         }
 
@@ -911,6 +937,10 @@ public class MainView {
             cachedReports.getRoot().setVisible(false);
             cachedReports.getRoot().setManaged(false);
         }
+        if (cachedBenchMode != null) {
+            cachedBenchMode.getRoot().setVisible(false);
+            cachedBenchMode.getRoot().setManaged(false);
+        }
     }
 
     private void updateNavHighlight(String page) {
@@ -922,6 +952,7 @@ public class MainView {
             case "cases" -> 1;
             case "offenders" -> 2;
             case "reports" -> 3;
+            case "bench_mode" -> 4;
             default -> 0;
         };
         if (idx < navButtons.size()) {
@@ -933,7 +964,7 @@ public class MainView {
     public void showCaseDetail(CourtCase courtCase) {
         hideCurrentCachedView();
         showingDetail = true;
-        CaseDetailView detailView = new CaseDetailView(courtCase, this::onBack, this::showPersonDetail);
+        CaseDetailView detailView = new CaseDetailView(courtCase, this::onBack, this::showPersonDetail, this::enterBenchMode);
         contentArea.getChildren().add(detailView.getRoot());
     }
 
@@ -959,6 +990,9 @@ public class MainView {
                 e.consume();
             } else if (e.isControlDown() && e.getCode() == KeyCode.DIGIT4) {
                 navigateTo("reports");
+                e.consume();
+            } else if (e.isControlDown() && e.getCode() == KeyCode.DIGIT5) {
+                navigateTo("bench_mode");
                 e.consume();
             }
         });
@@ -1042,6 +1076,30 @@ public class MainView {
         }
         showingDetail = false;
         navigateTo(previousPage);
+    }
+
+    public void enterBenchMode(CourtCase courtCase) {
+        if (showingDetail) {
+            if (!contentArea.getChildren().isEmpty()) {
+                contentArea.getChildren().remove(contentArea.getChildren().size() - 1);
+            }
+            showingDetail = false;
+        }
+
+        if (cachedDashboard == null) {
+            // Force initialization of other cached views first
+            navigateTo("dashboard");
+        }
+
+        hideCurrentCachedView();
+        root.setLeft(null);
+        cachedBenchMode.setSelectedCase(courtCase);
+
+        cachedBenchMode.getRoot().setVisible(true);
+        cachedBenchMode.getRoot().setManaged(true);
+        cachedBenchMode.refresh();
+
+        currentPage = "bench_mode";
     }
 
     public Parent getRoot() {
