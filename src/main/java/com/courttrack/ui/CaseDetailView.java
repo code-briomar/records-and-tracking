@@ -160,8 +160,9 @@ public class CaseDetailView {
                 categoryBg(c.getCaseCategory()), categoryColor(c.getCaseCategory())));
         }
         if (c.getCaseStatus() != null) {
-            boolean isOpen = "Registered".equals(c.getCaseStatus()) || "Mention".equals(c.getCaseStatus()) || "Hearing".equals(c.getCaseStatus()) || "Ruling".equals(c.getCaseStatus()) || "Appeal".equals(c.getCaseStatus());
-            badges.getChildren().add(buildBadge(c.getCaseStatus(),
+            String mappedStatus = com.courttrack.util.WorkflowPredefs.mapStatus(c.getCaseStatus());
+            boolean isOpen = !"Closed".equalsIgnoreCase(mappedStatus);
+            badges.getChildren().add(buildBadge(mappedStatus,
                 isOpen ? tm.badgeOpenBg() : tm.badgeClosedBg(),
                 isOpen ? tm.badgeOpenText() : tm.badgeClosedText()));
         }
@@ -572,13 +573,13 @@ public class CaseDetailView {
         box.setPadding(new Insets(16, 24, 16, 24));
         box.setPrefWidth(440);
 
-        Label currentStatusLabel = new Label("Current Status: " + c.getCaseStatus());
+        Label currentStatusLabel = new Label("Current Status: " + com.courttrack.util.WorkflowPredefs.mapStatus(c.getCaseStatus()));
         currentStatusLabel.setFont(Font.font("System", FontWeight.BOLD, 13));
 
         ComboBox<String> statusSelect = new ComboBox<>(javafx.collections.FXCollections.observableArrayList(
                 "Registered", "Mention", "Hearing", "Ruling", "Appeal", "Closed"
         ));
-        statusSelect.setValue(c.getCaseStatus());
+        statusSelect.setValue(com.courttrack.util.WorkflowPredefs.mapStatus(c.getCaseStatus()));
         statusSelect.setMaxWidth(Double.MAX_VALUE);
 
         Label notesTitleLabel = new Label("Select Transition Note *");
@@ -634,6 +635,16 @@ public class CaseDetailView {
                 alert.setTitle("Validation");
                 alert.setHeaderText(null);
                 alert.setContentText("Please select a status.");
+                DialogUtil.applyIcon(alert);
+                alert.showAndWait();
+                ev.consume();
+            } else if (!com.courttrack.util.WorkflowPredefs.isValidTransition(c.getCaseStatus(), statusSelect.getValue())) {
+                Alert alert = new Alert(Alert.AlertType.WARNING);
+                alert.setTitle("Validation");
+                alert.setHeaderText(null);
+                alert.setContentText("Invalid status transition: cannot transition directly from " + 
+                                     com.courttrack.util.WorkflowPredefs.mapStatus(c.getCaseStatus()) + 
+                                     " to " + statusSelect.getValue() + ".");
                 DialogUtil.applyIcon(alert);
                 alert.showAndWait();
                 ev.consume();

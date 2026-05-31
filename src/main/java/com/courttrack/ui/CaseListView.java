@@ -355,7 +355,7 @@ public class CaseListView {
         statusLabel.setFont(Font.font("System", FontWeight.BOLD, 10));
         statusLabel.getStyleClass().add("text-muted");
         statusFilter = new ComboBox<>(FXCollections.observableArrayList(
-            "All", "OPEN", "CLOSED", "ADJOURNED", "DISMISSED", "SETTLED"));
+            "All", "Registered", "Mention", "Hearing", "Ruling", "Appeal", "Closed"));
         statusFilter.setValue("All");
         statusFilter.setPrefWidth(160);
         statusFilter.setOnAction(e -> { pageCache.clear(); currentPage = 0; loadPage(); });
@@ -583,17 +583,19 @@ public class CaseListView {
     }
 
     private String statusBadgeStyle(String status) {
-        return switch (status.toUpperCase()) {
-            case "OPEN", "ACTIVE" -> String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
+        String s = com.courttrack.util.WorkflowPredefs.mapStatus(status);
+        return switch (s) {
+            case "Registered" -> String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
                 tm.badgeOpenBg(), tm.badgeOpenText());
-            case "CLOSED" -> String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
-                tm.badgeClosedBg(), tm.badgeClosedText());
-            case "ADJOURNED" -> String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
+            case "Mention" -> String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
                 tm.badgeTrafficBg(), tm.badgeTrafficText());
-            case "DISMISSED" -> String.format("-fx-background-color: %s33; -fx-text-fill: %s; -fx-background-radius: 4;",
-                tm.accentRed(), tm.accentRed());
-            case "SETTLED" -> String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
+            case "Hearing" -> String.format("-fx-background-color: #c9a22733; -fx-text-fill: #c9a227; -fx-background-radius: 4;");
+            case "Ruling" -> String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
                 tm.badgeCivilBg(), tm.badgeCivilText());
+            case "Appeal" -> String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
+                tm.badgeSuccessionBg(), tm.badgeSuccessionText());
+            case "Closed" -> String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
+                tm.badgeClosedBg(), tm.badgeClosedText());
             default -> "-fx-background-color: #66666633; -fx-text-fill: #666666; -fx-background-radius: 4;";
         };
     }

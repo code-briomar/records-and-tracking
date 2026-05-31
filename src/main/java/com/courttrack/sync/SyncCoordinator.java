@@ -847,7 +847,7 @@ public class SyncCoordinator {
         courtCase.setCourtId(getStr(data, "courtId"));
         courtCase.setCourtName(getStr(data, "courtName", "CourtName"));
         String status = getStr(data, "caseStatus", "Status", "status");
-        courtCase.setCaseStatus(status != null ? status : "OPEN");
+        courtCase.setCaseStatus(status != null ? com.courttrack.util.WorkflowPredefs.mapStatus(status) : "Registered");
         String category = getStr(data, "caseCategory", "CaseType", "caseType");
         courtCase.setCaseCategory(category != null ? category : "General");
         courtCase.setCaseType(getStr(data, "caseType", "CaseType"));

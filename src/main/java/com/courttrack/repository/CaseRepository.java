@@ -46,6 +46,9 @@ public class CaseRepository {
     public void getRecent(int limit, Consumer<List<CourtCase>> onResult) {
         executor.submit(() -> onResult.accept(dao.findRecent(limit)));
     }
+    public void getCasesWithHearings(Consumer<List<CourtCase>> onResult) {
+        executor.submit(() -> onResult.accept(dao.findCasesWithHearings()));
+    }
     public void save(CourtCase courtCase, String offenderPersonId, Runnable onComplete) {
         executor.submit(() -> {
             if (dao.findById(courtCase.getCaseId()) == null) {

@@ -358,7 +358,7 @@ public class CaseFormDialog extends Dialog<CourtCase> {
         if (existing != null) {
             populate(existing);
         } else {
-            statusBox.setValue("Active");
+            statusBox.setValue("Registered");
             filingDatePicker.setValue(LocalDate.now());
             courtNameBox.setValue("Kilungu Law Courts");
             appealStatusBox.setValue("None");
@@ -427,6 +427,11 @@ public class CaseFormDialog extends Dialog<CourtCase> {
                 alert("Status is required."); ev.consume();
             } else if (filingDatePicker.getValue() == null) {
                 alert("Filing date is required."); ev.consume();
+            } else if (existing != null && !com.courttrack.util.WorkflowPredefs.isValidTransition(existing.getCaseStatus(), statusBox.getValue())) {
+                alert("Invalid status transition: cannot transition directly from " + 
+                      com.courttrack.util.WorkflowPredefs.mapStatus(existing.getCaseStatus()) + 
+                      " to " + statusBox.getValue() + ".");
+                ev.consume();
             }
         };
         okBtn.addEventFilter(javafx.event.ActionEvent.ACTION, validate);
@@ -788,18 +793,7 @@ public class CaseFormDialog extends Dialog<CourtCase> {
     // ================================================================
 
     private static String mapStatus(String s) {
-        if (s == null) return "Registered";
-        return switch (s) {
-            case "OPEN"      -> "Registered";
-            case "CLOSED"    -> "Closed";
-            case "Active"    -> "Mention";
-            case "Pending"   -> "Hearing";
-            case "Review"    -> "Ruling";
-            case "ADJOURNED" -> "Hearing";
-            case "DISMISSED" -> "Closed";
-            case "SETTLED"   -> "Closed";
-            default          -> s; // already new format
-        };
+        return com.courttrack.util.WorkflowPredefs.mapStatus(s);
     }
 
     private static String mapVerdict(String v) {

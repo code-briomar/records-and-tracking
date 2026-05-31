@@ -247,6 +247,21 @@ public class CaseDao {
         return list;
     }
 
+    public List<CourtCase> findCasesWithHearings() {
+        List<CourtCase> list = new ArrayList<>();
+        String sql = SELECT_WITH_CHARGE + " WHERE cc.is_deleted = 0 AND cc.hearing_dates IS NOT NULL AND cc.hearing_dates != '' ORDER BY cc.filing_date DESC";
+        try (Connection conn = db.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                list.add(mapRowWithCharge(rs));
+            }
+        } catch (SQLException e) {
+            LOGGER.severe("Database error finding cases with hearings: " + e.getMessage());
+        }
+        return list;
+    }
+
     public void insert(CourtCase c) {
         String sql = """
             INSERT INTO court_case (case_id, case_number, case_title, court_id, court_name, filing_date,

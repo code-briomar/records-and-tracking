@@ -125,7 +125,7 @@ public class DatabaseManager {
                     court_id VARCHAR(255),
                     court_name VARCHAR(255),
                     filing_date DATE NOT NULL,
-                    case_status VARCHAR(50) NOT NULL DEFAULT 'OPEN',
+                    case_status VARCHAR(50) NOT NULL DEFAULT 'Registered',
                     case_category VARCHAR(100) NOT NULL,
                     case_type VARCHAR(100),
                     priority VARCHAR(50),
@@ -418,6 +418,20 @@ public class DatabaseManager {
         safeAddColumn(stmt, "court_case", "applicable_law", "TEXT");
         safeAddColumn(stmt, "court_case", "judge_name", "VARCHAR(255)");
         safeAddColumn(stmt, "court_case", "offender_history", "TEXT");
+
+        // Migrate legacy statuses to new formalized workflow statuses
+        try {
+            stmt.execute("UPDATE court_case SET case_status = 'Registered' WHERE case_status = 'OPEN'");
+            stmt.execute("UPDATE court_case SET case_status = 'Closed' WHERE case_status = 'CLOSED'");
+            stmt.execute("UPDATE court_case SET case_status = 'Mention' WHERE case_status = 'Active'");
+            stmt.execute("UPDATE court_case SET case_status = 'Hearing' WHERE case_status = 'Pending'");
+            stmt.execute("UPDATE court_case SET case_status = 'Ruling' WHERE case_status = 'Review'");
+            stmt.execute("UPDATE court_case SET case_status = 'Hearing' WHERE case_status = 'ADJOURNED'");
+            stmt.execute("UPDATE court_case SET case_status = 'Closed' WHERE case_status = 'DISMISSED'");
+            stmt.execute("UPDATE court_case SET case_status = 'Closed' WHERE case_status = 'SETTLED'");
+        } catch (SQLException e) {
+            LOGGER.warning("Failed to run status migration: " + e.getMessage());
+        }
     }
 
     private void safeAddColumn(Statement stmt, String table, String column, String type) {

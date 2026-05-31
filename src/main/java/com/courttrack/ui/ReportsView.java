@@ -1,14 +1,27 @@
 package com.courttrack.ui;
 
+import java.time.LocalDate;
+import java.time.DayOfWeek;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalAdjusters;
+import java.io.File;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.Consumer;
+import java.util.logging.Logger;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.collections.transformation.FilteredList;
+import javafx.collections.transformation.SortedList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Parent;
@@ -21,17 +34,21 @@ import javafx.scene.text.FontWeight;
 import org.kordamp.ikonli.feather.Feather;
 import org.kordamp.ikonli.javafx.FontIcon;
 import com.courttrack.repository.CaseRepository;
+import com.courttrack.model.CourtCase;
 import javafx.stage.Stage;
 import com.courttrack.util.DialogUtil;
 
 public class ReportsView {
+    private static final Logger LOGGER = Logger.getLogger(ReportsView.class.getName());
     private final VBox root;
     private final CaseRepository caseRepo = CaseRepository.getInstance();
     private final ThemeManager tm = ThemeManager.getInstance();
+    private final Consumer<CourtCase> onViewCaseDetail;
 
     private final StackPane tabContentArea;
     private final Button delayReportTabBtn;
     private final Button officerActivityTabBtn;
+    private final Button causeListTabBtn;
 
     // Delay Report Elements
     private Label delay30Value;
@@ -48,9 +65,22 @@ public class ReportsView {
     private RadioButton weeklyRadio;
     private RadioButton monthlyRadio;
 
+    // Cause List Elements
+    private LocalDate currentSelectedWeekStart;
+    private LocalDate selectedDay;
+    private ComboBox<String> weekPresetCombo;
+    private DatePicker weekDatePicker;
+    private Label dateRangeLabel;
+    private HBox dayStrip;
+    private Label tableTitleLabel;
+    private TextField dailySearchField;
+    private TableView<CourtCase> dailyTableView;
+    private ObservableList<CourtCase> dailyCasesList;
+
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
-    public ReportsView() {
+    public ReportsView(Consumer<CourtCase> onViewCaseDetail) {
+        this.onViewCaseDetail = onViewCaseDetail;
         root = new VBox(0);
         root.setPadding(new Insets(24, 40, 24, 40));
         root.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
@@ -60,6 +90,10 @@ public class ReportsView {
 
         delayReportTabBtn = new Button("Delay Reports");
         officerActivityTabBtn = new Button("Officer Activity Log");
+        causeListTabBtn = new Button("Weekly Cause List");
+
+        // Initialize Cause List selected week to the Monday of current week
+        currentSelectedWeekStart = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
 
         buildUI();
         showDelayReportTab();
@@ -82,14 +116,15 @@ public class ReportsView {
 
         delayReportTabBtn.setOnAction(e -> showDelayReportTab());
         officerActivityTabBtn.setOnAction(e -> showOfficerActivityTab());
+        causeListTabBtn.setOnAction(e -> showCauseListTab());
 
-        tabBar.getChildren().addAll(delayReportTabBtn, officerActivityTabBtn);
+        tabBar.getChildren().addAll(delayReportTabBtn, officerActivityTabBtn, causeListTabBtn);
 
         // Add to root
         root.getChildren().addAll(titleBox, tabBar, tabContentArea);
     }
 
-    private void updateTabButtonStyles(boolean isDelayActive) {
+    private void updateTabButtonStyles(String activeTab) {
         boolean dark = tm.isDark();
         String activeStyle = String.format(
             "-fx-background-color: %s; -fx-text-fill: white; -fx-font-weight: bold; -fx-padding: 8 16; -fx-background-radius: 6; -fx-cursor: hand;",
@@ -100,15 +135,18 @@ public class ReportsView {
             tm.sidebarText(), tm.sidebarSep()
         );
 
-        delayReportTabBtn.setStyle(isDelayActive ? activeStyle : inactiveStyle);
-        officerActivityTabBtn.setStyle(!isDelayActive ? activeStyle : inactiveStyle);
+        delayReportTabBtn.setStyle("delay".equals(activeTab) ? activeStyle : inactiveStyle);
+        officerActivityTabBtn.setStyle("activity".equals(activeTab) ? activeStyle : inactiveStyle);
+        causeListTabBtn.setStyle("causeList".equals(activeTab) ? activeStyle : inactiveStyle);
     }
 
     public void refresh() {
         if (delayReportTabBtn.getStyle().contains(tm.accentBlue())) {
             loadDelayReportData();
-        } else {
+        } else if (officerActivityTabBtn.getStyle().contains(tm.accentBlue())) {
             loadOfficerActivityData();
+        } else {
+            loadCauseListData();
         }
     }
 
@@ -117,7 +155,7 @@ public class ReportsView {
     // ================================================================
 
     private void showDelayReportTab() {
-        updateTabButtonStyles(true);
+        updateTabButtonStyles("delay");
         tabContentArea.getChildren().clear();
 
         // 1. Stat cards row
@@ -260,7 +298,7 @@ public class ReportsView {
     // ================================================================
 
     private void showOfficerActivityTab() {
-        updateTabButtonStyles(false);
+        updateTabButtonStyles("activity");
         tabContentArea.getChildren().clear();
 
         // 1. Leaderboard panel (top)
@@ -712,6 +750,1023 @@ public class ReportsView {
             cardBg, cardBorder
         ));
         return card;
+    }
+
+    // ================================================================
+    // WEEKLY / DAILY CAUSE LIST TAB
+    // ================================================================
+
+    private void showCauseListTab() {
+        updateTabButtonStyles("causeList");
+        tabContentArea.getChildren().clear();
+
+        // 1. Controls HBox
+        boolean dark = tm.isDark();
+        String controlBg = dark ? "#ffffff08" : "#00000004";
+        String controlBdr = dark ? "#ffffff12" : "#00000012";
+
+        // Preset Combo
+        weekPresetCombo = new ComboBox<>(FXCollections.observableArrayList("This Week", "Next Week", "Last Week"));
+        weekPresetCombo.setPromptText("Quick Select");
+        weekPresetCombo.setStyle("-fx-font-weight: bold; -fx-cursor: hand;");
+        weekPresetCombo.valueProperty().addListener((obs, oldVal, newVal) -> {
+            if (newVal == null) return;
+            LocalDate thisWeekMonday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            switch (newVal) {
+                case "This Week" -> currentSelectedWeekStart = thisWeekMonday;
+                case "Next Week" -> currentSelectedWeekStart = thisWeekMonday.plusWeeks(1);
+                case "Last Week" -> currentSelectedWeekStart = thisWeekMonday.minusWeeks(1);
+            }
+            weekDatePicker.setValue(currentSelectedWeekStart);
+            loadCauseListData();
+        });
+
+        // Navigation Arrows
+        Button prevWeekBtn = new Button();
+        FontIcon prevIcon = new FontIcon(Feather.CHEVRON_LEFT);
+        prevIcon.setIconSize(16);
+        prevWeekBtn.setGraphic(prevIcon);
+        prevWeekBtn.setStyle("-fx-background-color: transparent; -fx-cursor: hand; -fx-padding: 6 10; -fx-border-color: " + controlBdr + "; -fx-border-radius: 4;");
+        prevWeekBtn.setOnAction(e -> {
+            currentSelectedWeekStart = currentSelectedWeekStart.minusWeeks(1);
+            weekDatePicker.setValue(currentSelectedWeekStart);
+            updatePresetSelection();
+            loadCauseListData();
+        });
+
+        Button nextWeekBtn = new Button();
+        FontIcon nextIcon = new FontIcon(Feather.CHEVRON_RIGHT);
+        nextIcon.setIconSize(16);
+        nextWeekBtn.setGraphic(nextIcon);
+        nextWeekBtn.setStyle("-fx-background-color: transparent; -fx-cursor: hand; -fx-padding: 6 10; -fx-border-color: " + controlBdr + "; -fx-border-radius: 4;");
+        nextWeekBtn.setOnAction(e -> {
+            currentSelectedWeekStart = currentSelectedWeekStart.plusWeeks(1);
+            weekDatePicker.setValue(currentSelectedWeekStart);
+            updatePresetSelection();
+            loadCauseListData();
+        });
+
+        // DatePicker
+        weekDatePicker = new DatePicker();
+        weekDatePicker.setValue(currentSelectedWeekStart);
+        weekDatePicker.setPromptText("Pick Custom Date");
+        weekDatePicker.setStyle("-fx-cursor: hand;");
+        weekDatePicker.valueProperty().addListener((obs, oldVal, newVal) -> {
+            if (newVal == null) return;
+            LocalDate start = newVal.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            if (!start.equals(currentSelectedWeekStart)) {
+                currentSelectedWeekStart = start;
+                updatePresetSelection();
+                loadCauseListData();
+            }
+        });
+
+        HBox navBox = new HBox(6, prevWeekBtn, weekDatePicker, nextWeekBtn);
+        navBox.setAlignment(Pos.CENTER_LEFT);
+
+        // Date Range Label
+        dateRangeLabel = new Label();
+        dateRangeLabel.setFont(Font.font("System", FontWeight.BOLD, 15));
+        dateRangeLabel.setStyle("-fx-text-fill: " + tm.accentBlue() + ";");
+
+        // Export Button
+        Button exportBtn = new Button("Export / Print");
+        FontIcon printIcon = new FontIcon(Feather.PRINTER);
+        printIcon.setIconSize(14);
+        exportBtn.setGraphic(printIcon);
+        exportBtn.getStyleClass().add("accent");
+        exportBtn.setStyle(String.format(
+            "-fx-background-color: %s; -fx-text-fill: white; -fx-font-weight: bold; -fx-padding: 8 16; -fx-background-radius: 6; -fx-cursor: hand;",
+            tm.accentBlue()
+        ));
+        exportBtn.setOnAction(e -> handleExportCauseList());
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        HBox controlsRow = new HBox(16, weekPresetCombo, navBox, dateRangeLabel, spacer, exportBtn);
+        controlsRow.setAlignment(Pos.CENTER_LEFT);
+        controlsRow.setPadding(new Insets(12, 20, 12, 20));
+        controlsRow.setStyle(String.format(
+            "-fx-background-color: %s; -fx-border-color: %s; -fx-border-radius: 8; -fx-background-radius: 8;",
+            controlBg, controlBdr
+        ));
+        VBox.setMargin(controlsRow, new Insets(0, 0, 16, 0));
+
+        // 2. Day Selector Strip
+        dayStrip = new HBox(12);
+        dayStrip.setAlignment(Pos.CENTER_LEFT);
+        dayStrip.setPadding(new Insets(10, 0, 10, 0));
+        VBox.setMargin(dayStrip, new Insets(0, 0, 16, 0));
+
+        // 3. Daily TableView
+        dailyCasesList = FXCollections.observableArrayList();
+        dailyTableView = createDailyTableView();
+        dailyTableView.setStyle("-fx-border-color: transparent;");
+        VBox.setVgrow(dailyTableView, Priority.ALWAYS);
+
+        // Filtered and Sorted lists for real-time search
+        FilteredList<CourtCase> filteredList = new FilteredList<>(dailyCasesList, p -> true);
+        dailySearchField = new TextField();
+        dailySearchField.setPromptText("Filter cases by number, title, judge, assistant...");
+        dailySearchField.setPrefWidth(300);
+        dailySearchField.setStyle("-fx-background-radius: 6;");
+        dailySearchField.textProperty().addListener((obs, oldVal, newVal) -> {
+            filteredList.setPredicate(courtCase -> {
+                if (newVal == null || newVal.trim().isEmpty()) {
+                    return true;
+                }
+                String filter = newVal.trim().toLowerCase();
+                
+                if (courtCase.getCaseNumber() != null && courtCase.getCaseNumber().toLowerCase().contains(filter)) return true;
+                if (courtCase.getCaseTitle() != null && courtCase.getCaseTitle().toLowerCase().contains(filter)) return true;
+                if (courtCase.getJudgeName() != null && courtCase.getJudgeName().toLowerCase().contains(filter)) return true;
+                if (courtCase.getCourtAssistant() != null && courtCase.getCourtAssistant().toLowerCase().contains(filter)) return true;
+                if (courtCase.getCaseCategory() != null && courtCase.getCaseCategory().toLowerCase().contains(filter)) return true;
+                if (courtCase.getCaseStatus() != null && courtCase.getCaseStatus().toLowerCase().contains(filter)) return true;
+                
+                return false;
+            });
+        });
+
+        SortedList<CourtCase> sortedList = new SortedList<>(filteredList);
+        sortedList.comparatorProperty().bind(dailyTableView.comparatorProperty());
+        dailyTableView.setItems(sortedList);
+
+        // Daily card header with search bar on the right
+        tableTitleLabel = new Label("Hearings for...");
+        tableTitleLabel.setFont(Font.font("System", FontWeight.BOLD, 14));
+
+        Region headerSpacer = new Region();
+        HBox.setHgrow(headerSpacer, Priority.ALWAYS);
+
+        HBox cardHeader = new HBox(12, tableTitleLabel, headerSpacer, dailySearchField);
+        cardHeader.setAlignment(Pos.CENTER_LEFT);
+        cardHeader.setPadding(new Insets(13, 16, 11, 16));
+        
+        String cardBorder = dark ? "#ffffff18" : "#00000018";
+        cardHeader.setStyle(String.format(
+            "-fx-border-color: transparent transparent %s transparent; -fx-border-width: 0 0 1 0;",
+            cardBorder
+        ));
+
+        VBox cardBody = new VBox(dailyTableView);
+        cardBody.setPadding(new Insets(12, 16, 12, 16));
+        VBox.setVgrow(cardBody, Priority.ALWAYS);
+
+        String cardBg = dark ? "#ffffff0a" : "#00000008";
+        VBox dailyTableCard = new VBox(0, cardHeader, cardBody);
+        dailyTableCard.setStyle(String.format(
+            "-fx-background-color: %s; -fx-border-color: %s;" +
+            "-fx-border-radius: 8; -fx-background-radius: 8;",
+            cardBg, cardBorder
+        ));
+        VBox.setVgrow(dailyTableCard, Priority.ALWAYS);
+
+        // Set custom styling for TableView scrollbars
+        Platform.runLater(() -> {
+            String trackBg   = tm.isDark() ? "#1a1a1a" : "#e8e8e8";
+            String thumbClr  = tm.isDark() ? "#3a3a3a" : "#b0b0b0";
+            dailyTableView.lookupAll(".scroll-bar").forEach(n ->
+                    n.setStyle("-fx-background-color: transparent;"));
+            dailyTableView.lookupAll(".track").forEach(n ->
+                    n.setStyle("-fx-background-color: " + trackBg + "; -fx-background-radius: 0;"));
+            dailyTableView.lookupAll(".thumb").forEach(n ->
+                    n.setStyle("-fx-background-color: " + thumbClr + "; -fx-background-radius: 3;"));
+        });
+
+        VBox layout = new VBox(0, controlsRow, dayStrip, dailyTableCard);
+        VBox.setVgrow(layout, Priority.ALWAYS);
+        tabContentArea.getChildren().add(layout);
+
+        updatePresetSelection();
+        loadCauseListData();
+    }
+
+    @SuppressWarnings("unchecked")
+    private TableView<CourtCase> createDailyTableView() {
+        TableView<CourtCase> tv = new TableView<>();
+        tv.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+
+        // NO.
+        TableColumn<CourtCase, String> numCol = new TableColumn<>("NO.");
+        numCol.setPrefWidth(60);
+        numCol.setMinWidth(50);
+        numCol.setSortable(false);
+        numCol.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty) {
+                    setText(null);
+                } else {
+                    setText(String.format("%02d", getIndex() + 1));
+                    setFont(Font.font("System", 11));
+                    getStyleClass().add("text-muted");
+                }
+            }
+        });
+
+        // CASE NUMBER
+        TableColumn<CourtCase, String> numCaseCol = new TableColumn<>("CASE NUMBER");
+        numCaseCol.setPrefWidth(150);
+        numCaseCol.setMinWidth(120);
+        numCaseCol.setCellValueFactory(cd -> new javafx.beans.property.SimpleStringProperty(cd.getValue().getCaseNumber()));
+        numCaseCol.setCellFactory(col -> new TableCell<>() {
+            private final Hyperlink link = new Hyperlink();
+            {
+                link.setFont(Font.font("System", FontWeight.BOLD, 13));
+                link.setStyle("-fx-text-fill: " + tm.accentBlue() + "; -fx-padding: 0; -fx-cursor: hand;");
+                link.setOnAction(e -> {
+                    CourtCase c = getTableView().getItems().get(getIndex());
+                    if (c != null && onViewCaseDetail != null) {
+                        onViewCaseDetail.accept(c);
+                    }
+                });
+            }
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                } else {
+                    link.setText(item);
+                    setGraphic(link);
+                }
+            }
+        });
+
+        // TITLE
+        TableColumn<CourtCase, String> titleCol = new TableColumn<>("CASE TITLE / PARTIES");
+        titleCol.setPrefWidth(250);
+        titleCol.setCellValueFactory(cd -> new javafx.beans.property.SimpleStringProperty(cd.getValue().getCaseTitle()));
+        titleCol.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                } else {
+                    setText(item);
+                    setFont(Font.font("System", FontWeight.SEMI_BOLD, 12));
+                }
+            }
+        });
+
+        // CATEGORY
+        TableColumn<CourtCase, String> catCol = new TableColumn<>("TYPE");
+        catCol.setPrefWidth(110);
+        catCol.setCellValueFactory(cd -> new javafx.beans.property.SimpleStringProperty(cd.getValue().getCaseCategory()));
+        catCol.setCellFactory(col -> new TableCell<>() {
+            private final Label badge = new Label();
+            {
+                badge.setFont(Font.font("System", FontWeight.BOLD, 10));
+                badge.setPadding(new Insets(2, 6, 2, 6));
+            }
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                } else {
+                    badge.setText(item.toUpperCase());
+                    badge.setStyle(String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
+                            getCategoryBgColor(item), getCategoryTextColor(item)));
+                    setGraphic(badge);
+                }
+            }
+        });
+
+        // JUDGE
+        TableColumn<CourtCase, String> judgeCol = new TableColumn<>("PRESIDING JUDGE/MAGISTRATE");
+        judgeCol.setPrefWidth(180);
+        judgeCol.setCellValueFactory(cd -> new javafx.beans.property.SimpleStringProperty(cd.getValue().getJudgeName()));
+        judgeCol.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty) {
+                    setText(null);
+                } else {
+                    setText(item != null ? item : "TBD");
+                }
+            }
+        });
+
+        // COURT ASSISTANT
+        TableColumn<CourtCase, String> asstCol = new TableColumn<>("COURT ASSISTANT");
+        asstCol.setPrefWidth(140);
+        asstCol.setCellValueFactory(cd -> new javafx.beans.property.SimpleStringProperty(cd.getValue().getCourtAssistant()));
+        asstCol.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty) {
+                    setText(null);
+                } else {
+                    setText(item != null ? item : "TBD");
+                }
+            }
+        });
+
+        // STATUS
+        TableColumn<CourtCase, String> statusCol = new TableColumn<>("STATUS");
+        statusCol.setPrefWidth(110);
+        statusCol.setCellValueFactory(cd -> new javafx.beans.property.SimpleStringProperty(cd.getValue().getCaseStatus()));
+        statusCol.setCellFactory(col -> new TableCell<>() {
+            private final Label badge = new Label();
+            {
+                badge.setFont(Font.font("System", FontWeight.BOLD, 10));
+                badge.setPadding(new Insets(2, 6, 2, 6));
+            }
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                } else {
+                    badge.setText(item);
+                    badge.setStyle(String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
+                            getStatusBgColor(item), getStatusTextColor(item)));
+                    setGraphic(badge);
+                }
+            }
+        });
+
+        tv.getColumns().addAll(numCol, numCaseCol, titleCol, catCol, judgeCol, asstCol, statusCol);
+        tv.setPlaceholder(new Label("No hearings scheduled for this day."));
+
+        String altBg = tm.isDark() ? "#ffffff05" : "#00000005";
+        tv.setRowFactory(tv2 -> new TableRow<CourtCase>() {{
+            indexProperty().addListener((obs, ov, nv) ->
+                setStyle(nv.intValue() % 2 != 0 ? "-fx-background-color: " + altBg + ";" : ""));
+        }});
+
+        return tv;
+    }
+
+    private void renderCauseList(List<CourtCase> cases) {
+        LocalDate start = currentSelectedWeekStart;
+        LocalDate end = start.plusDays(6);
+
+        // Update range label
+        DateTimeFormatter dFmt = DateTimeFormatter.ofPattern("MMM d, yyyy");
+        dateRangeLabel.setText(start.format(dFmt) + "  —  " + end.format(dFmt));
+
+        // Group cases by scheduled date
+        Map<LocalDate, List<CourtCase>> schedule = new TreeMap<>();
+        for (int i = 0; i < 7; i++) {
+            schedule.put(start.plusDays(i), new ArrayList<>());
+        }
+
+        for (CourtCase c : cases) {
+            String hearingDates = c.getHearingDates();
+            if (hearingDates == null || hearingDates.isBlank()) continue;
+
+            String[] dates = hearingDates.split(",");
+            for (String dStr : dates) {
+                try {
+                    LocalDate date = LocalDate.parse(dStr.trim());
+                    if (!date.isBefore(start) && !date.isAfter(end)) {
+                        schedule.get(date).add(c);
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+
+        // Determine which day should be active by default
+        LocalDate today = LocalDate.now();
+        if (selectedDay == null || selectedDay.isBefore(start) || selectedDay.isAfter(end)) {
+            if (!today.isBefore(start) && !today.isAfter(end)) {
+                selectedDay = today;
+            } else {
+                selectedDay = start;
+            }
+        }
+
+        // Rebuild Day Strip
+        dayStrip.getChildren().clear();
+        boolean dark = tm.isDark();
+        DateTimeFormatter dayLabelFmt = DateTimeFormatter.ofPattern("EEE");
+        DateTimeFormatter dateLabelFmt = DateTimeFormatter.ofPattern("MMM d");
+
+        for (int i = 0; i < 7; i++) {
+            LocalDate date = start.plusDays(i);
+            List<CourtCase> dayCases = schedule.get(date);
+            int count = dayCases.size();
+
+            VBox dayCard = new VBox(4);
+            dayCard.setAlignment(Pos.CENTER);
+            dayCard.setPadding(new Insets(8, 12, 8, 12));
+            HBox.setHgrow(dayCard, Priority.ALWAYS);
+            dayCard.setMaxWidth(Double.MAX_VALUE);
+
+            Label dayLbl = new Label(date.format(dayLabelFmt).toUpperCase());
+            dayLbl.setFont(Font.font("System", FontWeight.BOLD, 10));
+
+            Label dateLbl = new Label(date.format(dateLabelFmt));
+            dateLbl.setFont(Font.font("System", FontWeight.BOLD, 13));
+
+            Label countBadge = new Label(String.valueOf(count));
+            countBadge.setFont(Font.font("System", FontWeight.BOLD, 10));
+            countBadge.setMinWidth(18);
+            countBadge.setPrefHeight(18);
+            countBadge.setAlignment(Pos.CENTER);
+
+            dayCard.getChildren().addAll(dayLbl, dateLbl, countBadge);
+
+            // Styling rules (Active vs Inactive)
+            Runnable updateCardStyle = () -> {
+                boolean active = date.equals(selectedDay);
+                if (active) {
+                    dayCard.setStyle("-fx-background-color: " + tm.accentBlue() + "; -fx-background-radius: 6; -fx-cursor: hand;");
+                    dayLbl.setStyle("-fx-text-fill: white;");
+                    dateLbl.setStyle("-fx-text-fill: white;");
+                    countBadge.setStyle("-fx-background-color: white; -fx-text-fill: " + tm.accentBlue() + "; -fx-background-radius: 9;");
+                } else {
+                    String bg = dark ? "#ffffff08" : "#00000004";
+                    String border = dark ? "#ffffff12" : "#00000012";
+                    dayCard.setStyle(String.format(
+                        "-fx-background-color: %s; -fx-border-color: %s; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand;",
+                        bg, border
+                    ));
+                    dayLbl.setStyle("-fx-text-fill: " + (dark ? "#8a8a8a" : "#5a5a5a") + ";");
+                    dateLbl.setStyle("-fx-text-fill: " + (dark ? "#ffffffcf" : "#37352f") + ";");
+                    if (count > 0) {
+                        countBadge.setStyle("-fx-background-color: " + tm.accentBlue() + "33; -fx-text-fill: " + tm.accentBlue() + "; -fx-background-radius: 9;");
+                    } else {
+                        countBadge.setStyle("-fx-background-color: " + (dark ? "#ffffff12" : "#00000010") + "; -fx-text-fill: " + (dark ? "#8a8a8a" : "#5a5a5a") + "; -fx-background-radius: 9;");
+                    }
+                }
+            };
+
+            updateCardStyle.run();
+
+            dayCard.setOnMouseClicked(e -> {
+                if (!date.equals(selectedDay)) {
+                    selectedDay = date;
+                    if (dailySearchField != null) {
+                        dailySearchField.clear();
+                    }
+                    renderCauseList(cases);
+                }
+            });
+
+            dayCard.setOnMouseEntered(e -> {
+                if (!date.equals(selectedDay)) {
+                    String hoverBg = dark ? "#ffffff12" : "#00000008";
+                    String border = dark ? "#ffffff20" : "#00000020";
+                    dayCard.setStyle(String.format(
+                        "-fx-background-color: %s; -fx-border-color: %s; -fx-border-radius: 6; -fx-background-radius: 6; -fx-cursor: hand;",
+                        hoverBg, border
+                    ));
+                }
+            });
+
+            dayCard.setOnMouseExited(e -> updateCardStyle.run());
+
+            dayStrip.getChildren().add(dayCard);
+        }
+
+        // Update TableView content for the selected day
+        List<CourtCase> activeDayCases = schedule.get(selectedDay);
+        dailyCasesList.setAll(activeDayCases);
+
+        // Update Title/Header of Daily TableView
+        if (tableTitleLabel != null) {
+            tableTitleLabel.setText("Hearings for " + formatDayHeader(selectedDay) + " (" + activeDayCases.size() + " Listed)");
+        }
+    }
+
+    private String getCategoryBgColor(String category) {
+        if (category == null) return tm.badgeOtherBg();
+        return switch (category.toLowerCase()) {
+            case "civil" -> tm.badgeCivilBg();
+            case "criminal" -> tm.badgeCriminalBg();
+            case "succession" -> tm.badgeSuccessionBg();
+            case "children" -> tm.badgeChildrenBg();
+            case "traffic" -> tm.badgeTrafficBg();
+            default -> tm.badgeOtherBg();
+        };
+    }
+
+    private String getCategoryTextColor(String category) {
+        if (category == null) return tm.badgeOtherText();
+        return switch (category.toLowerCase()) {
+            case "civil" -> tm.badgeCivilText();
+            case "criminal" -> tm.badgeCriminalText();
+            case "succession" -> tm.badgeSuccessionText();
+            case "children" -> tm.badgeChildrenText();
+            case "traffic" -> tm.badgeTrafficText();
+            default -> tm.badgeOtherText();
+        };
+    }
+
+    private String getStatusBgColor(String status) {
+        if (status == null) return tm.badgeOtherBg();
+        return switch (status) {
+            case "Registered" -> tm.badgeOpenBg();
+            case "Mention" -> tm.badgeCivilBg();
+            case "Hearing" -> tm.badgeTrafficBg();
+            case "Ruling" -> tm.badgeSuccessionBg();
+            case "Appeal" -> tm.badgeChildrenBg();
+            case "Closed" -> tm.badgeClosedBg();
+            default -> tm.badgeOtherBg();
+        };
+    }
+
+    private String getStatusTextColor(String status) {
+        if (status == null) return tm.badgeOtherText();
+        return switch (status) {
+            case "Registered" -> tm.badgeOpenText();
+            case "Mention" -> tm.badgeCivilText();
+            case "Hearing" -> tm.badgeTrafficText();
+            case "Ruling" -> tm.badgeSuccessionText();
+            case "Appeal" -> tm.badgeChildrenText();
+            case "Closed" -> tm.badgeClosedText();
+            default -> tm.badgeOtherText();
+        };
+    }
+
+    private void handleExportCauseList() {
+        if (currentSelectedWeekStart == null || selectedDay == null) return;
+
+        Dialog<Object> dialog = new Dialog<>();
+        dialog.setTitle("Export Cause List");
+        dialog.setHeaderText(null);
+        dialog.initModality(javafx.stage.Modality.APPLICATION_MODAL);
+        DialogUtil.applyIcon(dialog);
+
+        DialogPane dialogPane = dialog.getDialogPane();
+        dialogPane.getButtonTypes().addAll(ButtonType.CANCEL);
+
+        String bg = tm.isDark() ? "#161616" : "#f4f4f4";
+        dialogPane.setStyle("-fx-background-color: " + bg + ";");
+
+        Label titleLabel = new Label("Choose Export Range");
+        titleLabel.setFont(Font.font("System", FontWeight.BOLD, 16));
+
+        Label descLabel = new Label("Select whether to generate a PDF/HTML report for the currently selected day or the entire week.");
+        descLabel.setWrapText(true);
+        descLabel.setFont(Font.font("System", 12));
+        descLabel.getStyleClass().add("text-muted");
+
+        Button exportDayBtn = new Button("Export Daily List\n(" + selectedDay.format(DateTimeFormatter.ofPattern("EEE, MMM d")) + ")");
+        exportDayBtn.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
+        exportDayBtn.setGraphic(new FontIcon(Feather.CALENDAR));
+        exportDayBtn.setStyle(String.format(
+            "-fx-background-color: %s; -fx-text-fill: white; -fx-font-weight: bold; -fx-padding: 12 20; -fx-background-radius: 6; -fx-cursor: hand; -fx-font-size: 13px;",
+            tm.accentBlue()
+        ));
+        exportDayBtn.setOnAction(e -> {
+            dialog.setResult("DAY");
+            dialog.close();
+        });
+
+        Button exportWeekBtn = new Button("Export Weekly List\n(" + currentSelectedWeekStart.format(DateTimeFormatter.ofPattern("MMM d")) + " - " + currentSelectedWeekStart.plusDays(6).format(DateTimeFormatter.ofPattern("MMM d")) + ")");
+        exportWeekBtn.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
+        exportWeekBtn.setGraphic(new FontIcon(Feather.LIST));
+        exportWeekBtn.setStyle(String.format(
+            "-fx-background-color: transparent; -fx-text-fill: %s; -fx-border-color: %s; -fx-border-radius: 6; -fx-padding: 12 20; -fx-cursor: hand; -fx-font-size: 13px; -fx-font-weight: bold;",
+            tm.sidebarText(), tm.sidebarSep()
+        ));
+        exportWeekBtn.setOnAction(e -> {
+            dialog.setResult("WEEK");
+            dialog.close();
+        });
+
+        HBox btnBox = new HBox(16, exportDayBtn, exportWeekBtn);
+        btnBox.setAlignment(Pos.CENTER);
+        btnBox.setPadding(new Insets(10, 0, 0, 0));
+
+        VBox content = new VBox(12, titleLabel, descLabel, btnBox);
+        content.setPadding(new Insets(20));
+        content.setPrefWidth(420);
+        dialogPane.setContent(content);
+
+        java.util.Optional<Object> result = dialog.showAndWait();
+        if (result.isPresent()) {
+            Object scope = result.get();
+            if ("DAY".equals(scope)) {
+                generateAndOpenHtmlCauseList(selectedDay, selectedDay);
+            } else if ("WEEK".equals(scope)) {
+                generateAndOpenHtmlCauseList(currentSelectedWeekStart, currentSelectedWeekStart.plusDays(6));
+            }
+        }
+    }
+
+    private void generateAndOpenHtmlCauseList(LocalDate start, LocalDate end) {
+        caseRepo.getCasesWithHearings(cases -> {
+            Map<LocalDate, List<CourtCase>> schedule = new TreeMap<>();
+            
+            // Populate dates in range
+            LocalDate current = start;
+            while (!current.isAfter(end)) {
+                schedule.put(current, new ArrayList<>());
+                current = current.plusDays(1);
+            }
+
+            for (CourtCase c : cases) {
+                String hearingDates = c.getHearingDates();
+                if (hearingDates == null || hearingDates.isBlank()) continue;
+                String[] dates = hearingDates.split(",");
+                for (String dStr : dates) {
+                    try {
+                        LocalDate date = LocalDate.parse(dStr.trim());
+                        if (!date.isBefore(start) && !date.isAfter(end)) {
+                            schedule.get(date).add(c);
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+
+            String courtName = com.courttrack.sync.CourtContext.getInstance().getCourtName();
+            if (courtName == null || courtName.isBlank()) {
+                courtName = "Kilungu Law Courts";
+            }
+
+            boolean isSingleDay = start.equals(end);
+            String titleScope = isSingleDay ? "DAILY CAUSE LIST" : "WEEKLY CAUSE LIST";
+            String dateScope = isSingleDay 
+                ? "HEARINGS FOR: " + start.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")) 
+                : "FOR THE WEEK OF: " + start.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")) + " TO " + end.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
+            StringBuilder html = new StringBuilder();
+            html.append("<!DOCTYPE html>\n<html>\n<head>\n");
+            html.append("<meta charset='UTF-8'>\n");
+            html.append("<title>" + titleScope + " - " + courtName + "</title>\n");
+            html.append("<style>\n");
+            html.append("  body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #333; margin: 40px; line-height: 1.5; }\n");
+            html.append("  .judiciary-header {\n");
+            html.append("      display: flex;\n");
+            html.append("      justify-content: space-between;\n");
+            html.append("      align-items: center;\n");
+            html.append("      margin-bottom: 5px;\n");
+            html.append("      padding-bottom: 5px;\n");
+            html.append("  }\n");
+            html.append("  .logo-left {\n");
+            html.append("      width: 75px;\n");
+            html.append("      height: 75px;\n");
+            html.append("      object-fit: contain;\n");
+            html.append("  }\n");
+            html.append("  .logo-right {\n");
+            html.append("      width: 75px;\n");
+            html.append("      height: 75px;\n");
+            html.append("  }\n");
+            html.append("  .header-center {\n");
+            html.append("      text-align: center;\n");
+            html.append("      flex: 1;\n");
+            html.append("  }\n");
+            html.append("  .republic-title {\n");
+            html.append("      font-size: 11px;\n");
+            html.append("      font-weight: bold;\n");
+            html.append("      letter-spacing: 3px;\n");
+            html.append("      color: #666;\n");
+            html.append("      margin: 0;\n");
+            html.append("      text-transform: uppercase;\n");
+            html.append("  }\n");
+            html.append("  .judiciary-title {\n");
+            html.append("      font-family: 'Georgia', 'Times New Roman', serif;\n");
+            html.append("      font-size: 26px;\n");
+            html.append("      font-weight: bold;\n");
+            html.append("      letter-spacing: 2px;\n");
+            html.append("      color: #111;\n");
+            html.append("      margin: 5px 0 0 0;\n");
+            html.append("  }\n");
+            html.append("  .judiciary-border {\n");
+            html.append("      height: 6px;\n");
+            html.append("      margin-bottom: 25px;\n");
+            html.append("      display: flex;\n");
+            html.append("      flex-direction: column;\n");
+            html.append("  }\n");
+            html.append("  .border-gold {\n");
+            html.append("      height: 3px;\n");
+            html.append("      background-color: #c9a227;\n");
+            html.append("  }\n");
+            html.append("  .border-green {\n");
+            html.append("      height: 3px;\n");
+            html.append("      background-color: #0a5c36;\n");
+            html.append("  }\n");
+            html.append("  .court-details {\n");
+            html.append("      text-align: center;\n");
+            html.append("      margin-bottom: 30px;\n");
+            html.append("  }\n");
+            html.append("  .court-name {\n");
+            html.append("      font-size: 16px;\n");
+            html.append("      font-weight: bold;\n");
+            html.append("      color: #111;\n");
+            html.append("      text-transform: uppercase;\n");
+            html.append("  }\n");
+            html.append("  .list-title {\n");
+            html.append("      font-size: 14px;\n");
+            html.append("      font-weight: bold;\n");
+            html.append("      color: #333;\n");
+            html.append("      margin-top: 5px;\n");
+            html.append("      text-transform: uppercase;\n");
+            html.append("      letter-spacing: 0.5px;\n");
+            html.append("  }\n");
+            html.append("  .list-date {\n");
+            html.append("      font-size: 14px;\n");
+            html.append("      font-weight: bold;\n");
+            html.append("      color: #111;\n");
+            html.append("      margin-top: 5px;\n");
+            html.append("      text-transform: uppercase;\n");
+            html.append("  }\n");
+            html.append("  .list-notice {\n");
+            html.append("      font-size: 11px;\n");
+            html.append("      font-style: italic;\n");
+            html.append("      color: #777;\n");
+            html.append("      margin-top: 8px;\n");
+            html.append("  }\n");
+            html.append("  .day-section { margin-top: 35px; page-break-inside: auto; }\n");
+            html.append("  .day-title { font-size: 16px; font-weight: bold; border-bottom: 2px solid #0a5c36; padding-bottom: 4px; margin-bottom: 15px; color: #0a5c36; text-transform: uppercase; letter-spacing: 1px; }\n");
+            html.append("  .judge-block {\n");
+            html.append("      margin-bottom: 30px;\n");
+            html.append("      page-break-inside: avoid;\n");
+            html.append("  }\n");
+            html.append("  .judge-title {\n");
+            html.append("      font-size: 13px;\n");
+            html.append("      font-weight: bold;\n");
+            html.append("      text-align: center;\n");
+            html.append("      margin: 25px 0 15px 0;\n");
+            html.append("      text-transform: uppercase;\n");
+            html.append("      color: #111;\n");
+            html.append("      letter-spacing: 0.5px;\n");
+            html.append("      background-color: #fcf8e3;\n");
+            html.append("      border: 1px solid #faebcc;\n");
+            html.append("      padding: 6px;\n");
+            html.append("  }\n");
+            html.append("  .case-row {\n");
+            html.append("      display: flex;\n");
+            html.append("      align-items: flex-start;\n");
+            html.append("      padding: 10px 4px;\n");
+            html.append("      border-bottom: 1px dashed #ddd;\n");
+            html.append("      font-size: 13px;\n");
+            html.append("      line-height: 1.4;\n");
+            html.append("  }\n");
+            html.append("  .case-row:hover {\n");
+            html.append("      background-color: #f9f9f9;\n");
+            html.append("  }\n");
+            html.append("  .case-num {\n");
+            html.append("      width: 35px;\n");
+            html.append("      color: #555;\n");
+            html.append("      font-weight: bold;\n");
+            html.append("  }\n");
+            html.append("  .case-code {\n");
+            html.append("      width: 170px;\n");
+            html.append("      font-weight: bold;\n");
+            html.append("      color: #111;\n");
+            html.append("  }\n");
+            html.append("  .case-parties {\n");
+            html.append("      flex: 1;\n");
+            html.append("      color: #222;\n");
+            html.append("  }\n");
+            html.append("  .case-meta {\n");
+            html.append("      width: 220px;\n");
+            html.append("      text-align: right;\n");
+            html.append("      font-size: 11px;\n");
+            html.append("      color: #666;\n");
+            html.append("  }\n");
+            html.append("  .case-badge {\n");
+            html.append("      font-weight: bold;\n");
+            html.append("      font-size: 9px;\n");
+            html.append("      padding: 1px 5px;\n");
+            html.append("      border-radius: 3px;\n");
+            html.append("      text-transform: uppercase;\n");
+            html.append("      margin-left: 6px;\n");
+            html.append("      display: inline-block;\n");
+            html.append("  }\n");
+            html.append("  .badge-civil { background-color: #ddebf1; color: #1f6b8a; border: 1px solid #b8d4e2; }\n");
+            html.append("  .badge-criminal { background-color: #fbe4e4; color: #b02a2a; border: 1px solid #f3c1c1; }\n");
+            html.append("  .badge-succession { background-color: #ede9f5; color: #6b438c; border: 1px solid #d4c8e7; }\n");
+            html.append("  .badge-children { background-color: #fce8f0; color: #9c3b5d; border: 1px solid #f7c3d7; }\n");
+            html.append("  .badge-traffic { background-color: #fdecc8; color: #9e5300; border: 1px solid #f9d997; }\n");
+            html.append("  .footer { margin-top: 60px; font-size: 11px; color: #777; page-break-inside: avoid; }\n");
+            html.append("  .signature-area { margin-top: 50px; display: flex; justify-content: space-between; }\n");
+            html.append("  .signature-line { border-top: 1px solid #888; width: 250px; text-align: center; padding-top: 5px; font-size: 12px; }\n");
+            html.append("  .generated-at { text-align: center; margin-top: 40px; font-size: 10px; color: #999; }\n");
+            html.append("  @media print {\n");
+            html.append("    body { margin: 20px; }\n");
+            html.append("    .no-print { display: none; }\n");
+            html.append("    .day-section { page-break-inside: auto; page-break-before: always; }\n");
+            html.append("    .day-section:first-of-type { page-break-before: avoid; }\n");
+            html.append("    .case-row { page-break-inside: avoid; }\n");
+            html.append("  }\n");
+            html.append("</style>\n</head>\n<body>\n");
+
+            html.append("<div class='no-print' style='background: #e8f4fd; border: 1px solid #b8d4e2; padding: 12px 20px; border-radius: 6px; margin-bottom: 25px; display: flex; justify-content: space-between; align-items: center;'>\n");
+            html.append("  <span style='font-size: 13px; font-weight: bold; color: #1f6b8a;'>Print Preview Mode. Press Ctrl + P on your keyboard to print or save as PDF.</span>\n");
+            html.append("  <button onclick='window.print()' style='background: #2eaadc; color: white; border: none; padding: 8px 16px; border-radius: 4px; font-weight: bold; cursor: pointer;'>Print Cause List</button>\n");
+            html.append("</div>\n");
+
+            // Official Branding Header
+            html.append("<div class='judiciary-header'>\n");
+            html.append("  <img src='https://upload.wikimedia.org/wikipedia/commons/8/84/Coat_of_arms_of_Kenya_%28Official%29.svg' class='logo-left' alt='Coat of Arms'>\n");
+            html.append("  <div class='header-center'>\n");
+            html.append("    <h2 class='republic-title'>Republic of Kenya</h2>\n");
+            html.append("    <h1 class='judiciary-title'>THE JUDICIARY</h1>\n");
+            html.append("  </div>\n");
+            // Inline SVG Scales of Justice Seal
+            html.append("  <svg class='logo-right' viewBox='0 0 100 100'>\n");
+            html.append("    <circle cx='50' cy='50' r='45' fill='none' stroke='#0a5c36' stroke-width='2.5'/>\n");
+            html.append("    <path d='M50,20 L50,80 M28,38 L72,38 M35,38 L35,60 C35,66 42,66 42,60 L42,38 M58,38 L58,60 C58,66 65,66 65,60 L65,38 M44,80 L56,80' stroke='#0a5c36' stroke-width='3' fill='none'/>\n");
+            html.append("    <path d='M50,20 L40,30 L60,30 Z' fill='#0a5c36'/>\n");
+            html.append("  </svg>\n");
+            html.append("</div>\n");
+            html.append("<div class='judiciary-border'>\n");
+            html.append("  <div class='border-gold'></div>\n");
+            html.append("  <div class='border-green'></div>\n");
+            html.append("</div>\n");
+
+            // Court and list details
+            html.append("<div class='court-details'>\n");
+            html.append("  <div class='court-name'>IN THE " + courtName.toUpperCase() + "</div>\n");
+            html.append("  <div class='list-title'>" + titleScope + "</div>\n");
+            html.append("  <div class='list-date'>" + dateScope + "</div>\n");
+            html.append("  <div class='list-notice'>ALL HEARINGS COMMENCE AT 09:00 AM UNLESS OTHERWISE DIRECTED BY THE COURT.</div>\n");
+            html.append("</div>\n");
+
+            int totalListings = 0;
+            for (Map.Entry<LocalDate, List<CourtCase>> dayEntry : schedule.entrySet()) {
+                LocalDate date = dayEntry.getKey();
+                List<CourtCase> dayCases = dayEntry.getValue();
+                if (dayCases.isEmpty() && !isSingleDay) continue; // skip empty days in weekly list
+                
+                totalListings += dayCases.size();
+                html.append("<div class='day-section'>\n");
+                if (!isSingleDay) {
+                    html.append("  <div class='day-title'>" + formatDayHeader(date) + "</div>\n");
+                }
+
+                if (dayCases.isEmpty()) {
+                    html.append("  <div style='text-align: center; font-style: italic; color: #777; padding: 30px; border: 1px dashed #ccc; border-radius: 6px;'>\n");
+                    html.append("    No cases scheduled for hearing on this day.\n");
+                    html.append("  </div>\n");
+                } else {
+                    // Group day cases by Judge/Magistrate
+                    Map<String, List<CourtCase>> judgeGroups = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+                    List<CourtCase> unassignedCases = new ArrayList<>();
+                    
+                    for (CourtCase c : dayCases) {
+                        String judge = c.getJudgeName();
+                        if (judge == null || judge.isBlank()) {
+                            unassignedCases.add(c);
+                        } else {
+                            judgeGroups.computeIfAbsent(judge.trim(), k -> new ArrayList<>()).add(c);
+                        }
+                    }
+                    
+                    int caseIndex = 1;
+                    
+                    for (Map.Entry<String, List<CourtCase>> entry : judgeGroups.entrySet()) {
+                        String judgeName = entry.getKey();
+                        List<CourtCase> casesForJudge = entry.getValue();
+                        
+                        html.append("  <div class='judge-block'>\n");
+                        html.append("    <div class='judge-title'>HON. " + judgeName.toUpperCase() + "</div>\n");
+                        
+                        for (CourtCase c : casesForJudge) {
+                            appendCaseLineItem(html, caseIndex++, c);
+                        }
+                        html.append("  </div>\n");
+                    }
+                    
+                    if (!unassignedCases.isEmpty()) {
+                        html.append("  <div class='judge-block'>\n");
+                        html.append("    <div class='judge-title'>UNASSIGNED MAGISTRATE / JUDGE</div>\n");
+                        for (CourtCase c : unassignedCases) {
+                            appendCaseLineItem(html, caseIndex++, c);
+                        }
+                        html.append("  </div>\n");
+                    }
+                }
+                html.append("</div>\n");
+            }
+
+            if (totalListings == 0 && !isSingleDay) {
+                html.append("<div style='text-align: center; padding: 40px; border: 1px dashed #ccc; border-radius: 8px; margin-top: 30px;'>\n");
+                html.append("  <p style='font-size: 14px; color: #666; font-style: italic;'>No cases scheduled for hearing this week.</p>\n");
+                html.append("</div>\n");
+            }
+
+            html.append("<div class='footer'>\n");
+            html.append("  <div class='signature-area'>\n");
+            html.append("    <div class='signature-line'>\n");
+            html.append("      <p>Prepared by: Court Assistant / Clerk</p>\n");
+            html.append("      <br><br>\n");
+            html.append("      <p>_____________________________________</p>\n");
+            html.append("    </div>\n");
+            html.append("    <div class='signature-line'>\n");
+            html.append("      <p>Approved by: Deputy Registrar / Magistrate</p>\n");
+            html.append("      <br><br>\n");
+            html.append("      <p>_____________________________________</p>\n");
+            html.append("    </div>\n");
+            html.append("  </div>\n");
+            html.append("  <div class='generated-at'>Generated on " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")) + " via CourtTrack System</div>\n");
+            html.append("</div>\n");
+
+            html.append("</body>\n</html>\n");
+
+            try {
+                Path tempDir = Path.of(System.getProperty("user.home"), ".courttrack", "temp");
+                Files.createDirectories(tempDir);
+                String filename = isSingleDay ? "cause-list-" + start.toString() + ".html" : "cause-list-" + start.toString() + "-to-" + end.toString() + ".html";
+                File tempFile = tempDir.resolve(filename).toFile();
+                
+                try (FileWriter writer = new FileWriter(tempFile)) {
+                    writer.write(html.toString());
+                }
+                
+                Platform.runLater(() -> {
+                    openFileInBrowser(tempFile);
+                    Toast.showSuccess((isSingleDay ? "Daily" : "Weekly") + " cause list exported successfully! Opening in browser...");
+                });
+            } catch (IOException e) {
+                LOGGER.severe("Failed to write exported cause list: " + e.getMessage());
+                Platform.runLater(() -> Toast.showError("Failed to export cause list."));
+            }
+        });
+    }
+
+    private void appendCaseLineItem(StringBuilder html, int index, CourtCase c) {
+        String cat = c.getCaseCategory();
+        String badgeClass = "badge-other";
+        if (cat != null) {
+            badgeClass = switch(cat.toLowerCase()) {
+                case "civil" -> "badge-civil";
+                case "criminal" -> "badge-criminal";
+                case "succession" -> "badge-succession";
+                case "children" -> "badge-children";
+                case "traffic" -> "badge-traffic";
+                default -> "badge-other";
+            };
+        }
+        String assistantStr = c.getCourtAssistant() != null && !c.getCourtAssistant().isBlank() 
+            ? "Clerk: " + c.getCourtAssistant() 
+            : "";
+        String statusStr = c.getCaseStatus() != null ? c.getCaseStatus() : "";
+        String metaStr = assistantStr;
+        if (!statusStr.isEmpty()) {
+            if (!metaStr.isEmpty()) metaStr += " | ";
+            metaStr += statusStr;
+        }
+        
+        html.append("    <div class='case-row'>\n");
+        html.append("      <div class='case-num'>" + index + ".</div>\n");
+        html.append("      <div class='case-code'>" + c.getCaseNumber() + "</div>\n");
+        html.append("      <div class='case-parties'>" + (c.getCaseTitle() != null ? c.getCaseTitle() : "N/A"));
+        html.append("        <span class='case-badge " + badgeClass + "'>" + (cat != null ? cat : "OTHER") + "</span>");
+        html.append("      </div>\n");
+        html.append("      <div class='case-meta'>" + metaStr + "</div>\n");
+        html.append("    </div>\n");
+    }
+
+    private void loadCauseListData() {
+        caseRepo.getCasesWithHearings(cases -> Platform.runLater(() -> renderCauseList(cases)));
+    }
+
+    private void updatePresetSelection() {
+        LocalDate thisWeekMonday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        if (currentSelectedWeekStart == null) {
+            weekPresetCombo.setValue(null);
+        } else if (currentSelectedWeekStart.equals(thisWeekMonday)) {
+            weekPresetCombo.setValue("This Week");
+        } else if (currentSelectedWeekStart.equals(thisWeekMonday.plusWeeks(1))) {
+            weekPresetCombo.setValue("Next Week");
+        } else if (currentSelectedWeekStart.equals(thisWeekMonday.minusWeeks(1))) {
+            weekPresetCombo.setValue("Last Week");
+        } else {
+            weekPresetCombo.setValue(null);
+        }
+    }
+
+    private String formatDayHeader(LocalDate date) {
+        if (date == null) return "";
+        return date.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy"));
+    }
+
+    private void openFileInBrowser(File file) {
+        try {
+            String os = System.getProperty("os.name").toLowerCase();
+            if (os.contains("win")) {
+                new ProcessBuilder("cmd", "/c", "start", "", file.getAbsolutePath()).start();
+            } else if (os.contains("mac")) {
+                new ProcessBuilder("open", file.getAbsolutePath()).start();
+            } else {
+                new ProcessBuilder("xdg-open", file.getAbsolutePath()).start();
+            }
+        } catch (IOException e) {
+            try {
+                if (java.awt.Desktop.isDesktopSupported()) {
+                    java.awt.Desktop.getDesktop().browse(file.toURI());
+                }
+            } catch (Exception ex) {
+                LOGGER.severe("Failed to open file in browser: " + ex.getMessage());
+            }
+        }
+    }
+
+    public void selectCauseListTab() {
+        showCauseListTab();
     }
 
     public Parent getRoot() {

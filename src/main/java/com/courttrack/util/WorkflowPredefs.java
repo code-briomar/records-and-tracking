@@ -6,6 +6,11 @@ import java.util.List;
 import java.util.Map;
 
 public class WorkflowPredefs {
+    // Valid formalized statuses
+    public static final List<String> STATUSES = List.of(
+        "Registered", "Mention", "Hearing", "Ruling", "Appeal", "Closed"
+    );
+
     private static final Map<String, List<String>> TRANSITION_NOTES = Map.of(
         "Registered", List.of(
             "Case registered and file opened for administrative actions.",
@@ -54,4 +59,45 @@ public class WorkflowPredefs {
         Collections.shuffle(shuffled);
         return shuffled;
     }
+
+    /**
+     * Maps legacy database status values to the new formalized workflow statuses.
+     */
+    public static String mapStatus(String s) {
+        if (s == null) return "Registered";
+        return switch (s) {
+            case "OPEN"      -> "Registered";
+            case "CLOSED"    -> "Closed";
+            case "Active"    -> "Mention";
+            case "Pending"   -> "Hearing";
+            case "Review"    -> "Ruling";
+            case "ADJOURNED" -> "Hearing";
+            case "DISMISSED" -> "Closed";
+            case "SETTLED"   -> "Closed";
+            default          -> s; // already new format or unknown
+        };
+    }
+
+    /**
+     * Checks if a transition from one status to another is valid.
+     * Enforces that cases cannot jump from Mention directly to Closed.
+     */
+    public static boolean isValidTransition(String from, String to) {
+        if (from == null || to == null) return true;
+        
+        String normFrom = mapStatus(from);
+        String normTo = mapStatus(to);
+        
+        if (normFrom.equals(normTo)) {
+            return true; // no change is always valid
+        }
+        
+        // Strict workflow check: "can't jump from MENTION to CLOSED"
+        if ("Mention".equalsIgnoreCase(normFrom) && "Closed".equalsIgnoreCase(normTo)) {
+            return false;
+        }
+        
+        return true;
+    }
 }
+

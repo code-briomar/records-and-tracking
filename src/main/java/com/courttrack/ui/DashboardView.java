@@ -39,6 +39,7 @@ public class DashboardView {
 
     private final Runnable onNavigateCases;
     private final Runnable onNavigatePersons;
+    private final Runnable onNavigateCauseList;
     private final Consumer<CourtCase> onViewCase;
 
     // Stat card values
@@ -61,9 +62,10 @@ public class DashboardView {
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("MMM d");
 
-    public DashboardView(Runnable onNavigateCases, Runnable onNavigatePersons, Consumer<CourtCase> onViewCase) {
+    public DashboardView(Runnable onNavigateCases, Runnable onNavigatePersons, Runnable onNavigateCauseList, Consumer<CourtCase> onViewCase) {
         this.onNavigateCases = onNavigateCases;
         this.onNavigatePersons = onNavigatePersons;
+        this.onNavigateCauseList = onNavigateCauseList;
         this.onViewCase = onViewCase;
         root = new VBox(0);
         root.setPadding(new Insets(32, 40, 32, 40));
@@ -83,7 +85,7 @@ public class DashboardView {
     private void loadDataAsync() {
         new Thread(() -> {
             int today = caseDao.countFiledToday();
-            int pending = caseDao.countByStatus("Hearing") + caseDao.countByStatus("Mention");
+            int pending = caseDao.countActive();
             int month = caseDao.countFiledThisMonth();
             int appeal = caseDao.countOnAppeal();
             List<CourtCase> recent = caseDao.findRecent(6);
@@ -236,7 +238,8 @@ public class DashboardView {
         // ── Action buttons ──────────────────────────────────────────
         HBox actionsRow = new HBox(12,
                 makeActionBtn("New Case Filing", Feather.PLUS_CIRCLE, tm.accentBlue(), this::handleNewCase),
-                makeActionBtn("Register Person", Feather.USER_PLUS, tm.accentGreen(), this::handleNewPerson));
+                makeActionBtn("Register Person", Feather.USER_PLUS, tm.accentGreen(), this::handleNewPerson),
+                makeActionBtn("Generate Cause List", Feather.CALENDAR, tm.accentPurple(), this::handleNavigateCauseList));
         actionsRow.setAlignment(Pos.CENTER_LEFT);
         VBox.setMargin(actionsRow, new Insets(0, 0, 20, 0));
 
@@ -539,6 +542,12 @@ public class DashboardView {
             }
             loadDataAsync();
         });
+    }
+
+    private void handleNavigateCauseList() {
+        if (onNavigateCauseList != null) {
+            onNavigateCauseList.run();
+        }
     }
 
     private void saveParticipants(CourtCase c, List<CaseFormDialog.ParticipantEntry> entries) {

@@ -819,10 +819,16 @@ public class MainView {
             cachedDashboard = new DashboardView(
                     () -> navigateTo("cases"),
                     () -> navigateTo("offenders"),
+                    () -> {
+                        navigateTo("reports");
+                        if (cachedReports != null) {
+                            cachedReports.selectCauseListTab();
+                        }
+                    },
                     this::showCaseDetail);
             cachedCases = new CaseListView(this::showCaseDetail);
             cachedOffenders = new OffenderListView(this::showPersonDetail);
-            cachedReports = new ReportsView();
+            cachedReports = new ReportsView(this::showCaseDetail);
 
             cachedDashboard.getRoot().setVisible(false);
             cachedDashboard.getRoot().setManaged(false);

@@ -57,7 +57,7 @@ public class CourtCase {
     public CourtCase() {
         this.caseId = UUID.randomUUID().toString();
         this.filingDate = LocalDate.now();
-        this.caseStatus = "OPEN";
+        this.caseStatus = "Registered";
         this.createdAt = LocalDateTime.now();
         this.updatedAt = LocalDateTime.now();
     }
