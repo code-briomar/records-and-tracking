@@ -14,10 +14,12 @@ import com.courttrack.model.CourtCase;
 import com.courttrack.model.Person;
 import com.courttrack.repository.CaseRepository;
 import com.courttrack.sync.SyncStatus;
+import com.courttrack.sync.CourtContext;
 import com.courttrack.update.UpdateInfo;
 import com.courttrack.util.DialogUtil;
 import com.courttrack.util.VersionPreferences;
 
+import javafx.application.Platform;
 import javafx.animation.Animation;
 import javafx.animation.Interpolator;
 import javafx.animation.RotateTransition;
@@ -30,9 +32,12 @@ import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
+import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.animation.PauseTransition;
+import java.time.format.DateTimeFormatter;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
@@ -73,8 +78,18 @@ public class MainView {
     private Label settingsLabel;
 
     // Update notification
-    private VBox centerWrapper;
+    private StackPane centerWrapper;
     private UpdateNotificationBar updateBar;
+
+    // Global Search Elements
+    private TextField globalSearchField;
+    private StackPane searchFieldContainer;
+    private StackPane searchResultsOverlay;
+    private VBox searchResultsList;
+    private ScrollPane resultsScrollPane;
+    private List<CourtCase> currentSearchResults = new ArrayList<>();
+    private int selectedSearchResultIndex = -1;
+    private PauseTransition searchDebouncer;
 
     // Cached views - created once, reused forever
     private DashboardView cachedDashboard;
@@ -92,15 +107,24 @@ public class MainView {
         navigateTo("dashboard");
     }
 
+    private VBox mainLayout;
+
     private void buildUI() {
         sidebar = buildSidebar();
         root.setLeft(sidebar);
         contentArea.setPadding(new Insets(0));
 
-        centerWrapper = new VBox();
+        HBox headerBar = buildHeaderBar();
+
+        mainLayout = new VBox();
         VBox.setVgrow(contentArea, Priority.ALWAYS);
-        centerWrapper.getChildren().add(contentArea);
+        mainLayout.getChildren().addAll(headerBar, contentArea);
+
+        centerWrapper = new StackPane(mainLayout);
         root.setCenter(centerWrapper);
+
+        searchResultsOverlay = buildSearchResultsOverlay(headerBar);
+        centerWrapper.getChildren().add(searchResultsOverlay);
     }
 
     /**
@@ -110,13 +134,429 @@ public class MainView {
     public void showUpdateNotification(UpdateInfo updateInfo) {
         if (updateBar != null) {
             return; // already showing
-
         }
-        updateBar = new UpdateNotificationBar(updateInfo, () -> {
-            centerWrapper.getChildren().remove(updateBar);
-            updateBar = null;
+        mainLayout.getChildren().add(0, updateBar);
+    }
+
+    private HBox buildHeaderBar() {
+        HBox bar = new HBox(20);
+        bar.setPadding(new Insets(12, 40, 12, 40));
+        bar.setAlignment(Pos.CENTER_LEFT);
+        bar.setPrefHeight(60);
+        bar.setMinHeight(60);
+        bar.setMaxHeight(60);
+
+        bar.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+            boolean dark = tm.isDark();
+            String bg = dark ? "#1f1f1f" : "#ffffff";
+            String border = dark ? "#2e2e2e" : "#e3e2de";
+            return String.format("-fx-background-color: %s; -fx-border-color: transparent transparent %s transparent; -fx-border-width: 0 0 1 0;", bg, border);
+        }, tm.darkModeProperty()));
+
+        FontIcon searchIcon = new FontIcon(Feather.SEARCH);
+        searchIcon.setIconSize(16);
+        searchIcon.setIconColor(Color.web(tm.sidebarMuted()));
+
+        globalSearchField = new TextField();
+        globalSearchField.setPromptText("Search case number, party name, judge, or filing date...");
+        globalSearchField.setPrefWidth(480);
+        globalSearchField.setMinWidth(300);
+
+        globalSearchField.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+            boolean dark = tm.isDark();
+            String bg = dark ? "#2b2b2b" : "#f1f0ec";
+            String fg = dark ? "#ffffff" : "#37352f";
+            String border = dark ? "#3a3a3a" : "#d3d2ce";
+            return String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-border-color: %s; -fx-border-radius: 6; -fx-background-radius: 6; -fx-padding: 8 72 8 36; -fx-font-size: 13px;", bg, fg, border);
+        }, tm.darkModeProperty()));
+
+        Label shortcutLabel = new Label("Ctrl + K");
+        shortcutLabel.setFont(Font.font("System Mono", FontWeight.NORMAL, 10));
+        shortcutLabel.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+            boolean dark = tm.isDark();
+            String bg = dark ? "#3a3a3a" : "#e3e2de";
+            String fg = dark ? "#aaaaaa" : "#777777";
+            return String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4; -fx-padding: 2 6 2 6;", bg, fg);
+        }, tm.darkModeProperty()));
+
+        searchFieldContainer = new StackPane(globalSearchField, searchIcon, shortcutLabel);
+        StackPane.setAlignment(searchIcon, Pos.CENTER_LEFT);
+        StackPane.setMargin(searchIcon, new Insets(0, 0, 0, 12));
+        StackPane.setAlignment(shortcutLabel, Pos.CENTER_RIGHT);
+        StackPane.setMargin(shortcutLabel, new Insets(0, 10, 0, 0));
+
+        FontIcon clearIcon = new FontIcon(Feather.X_CIRCLE);
+        clearIcon.setIconSize(16);
+        clearIcon.setIconColor(Color.web(tm.sidebarMuted()));
+        Button clearBtn = new Button();
+        clearBtn.setGraphic(clearIcon);
+        clearBtn.setStyle("-fx-background-color: transparent; -fx-padding: 4; -fx-cursor: hand;");
+        clearBtn.setVisible(false);
+        clearBtn.setOnAction(e -> {
+            globalSearchField.clear();
+            globalSearchField.requestFocus();
         });
-        centerWrapper.getChildren().add(0, updateBar);
+
+        StackPane.setAlignment(clearBtn, Pos.CENTER_RIGHT);
+        StackPane.setMargin(clearBtn, new Insets(0, 68, 0, 0));
+        searchFieldContainer.getChildren().add(clearBtn);
+
+        globalSearchField.textProperty().addListener((obs, oldVal, newVal) -> {
+            boolean hasText = newVal != null && !newVal.trim().isEmpty();
+            clearBtn.setVisible(hasText);
+            shortcutLabel.setVisible(!hasText);
+            if (hasText) {
+                performSearchDebounced(newVal.trim());
+            } else {
+                hideSearchResults();
+            }
+        });
+
+        globalSearchField.focusedProperty().addListener((obs, oldVal, newVal) -> {
+            if (newVal) {
+                if (globalSearchField.getText() != null && !globalSearchField.getText().trim().isEmpty()) {
+                    showSearchResults();
+                }
+            } else {
+                new Thread(() -> {
+                    try {
+                        Thread.sleep(180);
+                    } catch (InterruptedException ignored) {}
+                    Platform.runLater(() -> {
+                        if (!globalSearchField.isFocused() && (searchResultsOverlay == null || !searchResultsOverlay.isHover())) {
+                            hideSearchResults();
+                        }
+                    });
+                }).start();
+            }
+        });
+
+        globalSearchField.setOnKeyPressed(e -> {
+            if (e.getCode() == KeyCode.DOWN) {
+                navigateSearchResults(1);
+                e.consume();
+            } else if (e.getCode() == KeyCode.UP) {
+                navigateSearchResults(-1);
+                e.consume();
+            } else if (e.getCode() == KeyCode.ENTER) {
+                selectCurrentSearchHighlight();
+                e.consume();
+            } else if (e.getCode() == KeyCode.ESCAPE) {
+                hideSearchResults();
+                e.consume();
+            }
+        });
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        CourtContext ctx = CourtContext.getInstance();
+        Label courtIndicator = new Label(ctx.isBound() ? ctx.getCourtName() : "Kilungu Law Courts");
+        courtIndicator.setFont(Font.font("System", FontWeight.SEMI_BOLD, 12));
+        courtIndicator.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+            return "-fx-text-fill: " + tm.sidebarMuted() + ";";
+        }, tm.darkModeProperty()));
+
+        FontIcon locationIcon = new FontIcon(Feather.MAP_PIN);
+        locationIcon.setIconSize(12);
+        locationIcon.setIconColor(Color.web(tm.accentBlue()));
+
+        HBox courtBox = new HBox(6, locationIcon, courtIndicator);
+        courtBox.setAlignment(Pos.CENTER_RIGHT);
+
+        bar.getChildren().addAll(searchFieldContainer, spacer, courtBox);
+        return bar;
+    }
+
+    private StackPane buildSearchResultsOverlay(HBox headerBar) {
+        searchResultsList = new VBox(0);
+        searchResultsList.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+            boolean dark = tm.isDark();
+            String bg = dark ? "#1e1e1e" : "#ffffff";
+            return "-fx-background-color: " + bg + ";";
+        }, tm.darkModeProperty()));
+
+        resultsScrollPane = new ScrollPane(searchResultsList);
+        resultsScrollPane.setFitToWidth(true);
+        resultsScrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        resultsScrollPane.setVbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        resultsScrollPane.setPrefWidth(540);
+        resultsScrollPane.setMaxHeight(400);
+
+        StackPane overlay = new StackPane(resultsScrollPane);
+        overlay.setVisible(false);
+        overlay.setManaged(false);
+        overlay.setAlignment(Pos.TOP_LEFT);
+
+        overlay.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+            boolean dark = tm.isDark();
+            String border = dark ? "#353535" : "#e3e2de";
+            String shadow = dark ? "rgba(0,0,0,0.6)" : "rgba(0,0,0,0.15)";
+            return String.format("-fx-background-color: transparent; -fx-border-color: %s; -fx-border-width: 1; -fx-border-radius: 8; -fx-background-radius: 8; -fx-effect: dropshadow(three-pass-box, %s, 16, 0.2, 0, 4);", border, shadow);
+        }, tm.darkModeProperty()));
+
+        StackPane.setAlignment(overlay, Pos.TOP_LEFT);
+        StackPane.setMargin(overlay, new Insets(56, 0, 0, 40));
+        overlay.setMaxWidth(540);
+        overlay.setMaxHeight(400);
+
+        return overlay;
+    }
+
+    private void performSearchDebounced(String query) {
+        if (searchDebouncer == null) {
+            searchDebouncer = new PauseTransition(Duration.millis(150));
+            searchDebouncer.setOnFinished(e -> performSearch(globalSearchField.getText().trim()));
+        }
+        searchDebouncer.playFromStart();
+    }
+
+    private void performSearch(String query) {
+        if (query == null || query.isBlank()) {
+            hideSearchResults();
+            return;
+        }
+
+        CaseRepository.getInstance().search(query, cases -> {
+            Platform.runLater(() -> {
+                if (!query.equals(globalSearchField.getText().trim())) {
+                    return;
+                }
+                updateSearchResultsList(cases);
+            });
+        });
+    }
+
+    private void updateSearchResultsList(List<CourtCase> cases) {
+        currentSearchResults.clear();
+        searchResultsList.getChildren().clear();
+        selectedSearchResultIndex = -1;
+
+        if (cases == null || cases.isEmpty()) {
+            VBox noResults = new VBox(8);
+            noResults.setAlignment(Pos.CENTER);
+            noResults.setPadding(new Insets(24));
+
+            FontIcon sadIcon = new FontIcon(Feather.ALERT_CIRCLE);
+            sadIcon.setIconSize(24);
+            sadIcon.setIconColor(Color.web(tm.sidebarMuted()));
+
+            Label noResLabel = new Label("No matching case files found");
+            noResLabel.setFont(Font.font("System", FontWeight.BOLD, 13));
+            noResLabel.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+                return "-fx-text-fill: " + tm.sidebarText() + ";";
+            }, tm.darkModeProperty()));
+
+            Label hintLabel = new Label("Check spelling or try a date fragment (e.g. YYYY-MM-DD)");
+            hintLabel.setFont(Font.font("System", 11));
+            hintLabel.getStyleClass().add("text-muted");
+            hintLabel.setWrapText(true);
+            hintLabel.setAlignment(Pos.CENTER);
+
+            noResults.getChildren().addAll(sadIcon, noResLabel, hintLabel);
+            searchResultsList.getChildren().add(noResults);
+            showSearchResults();
+            return;
+        }
+
+        int count = Math.min(cases.size(), 15);
+        for (int i = 0; i < count; i++) {
+            CourtCase c = cases.get(i);
+            currentSearchResults.add(c);
+            searchResultsList.getChildren().add(buildSearchResultRow(c, i));
+        }
+
+        showSearchResults();
+    }
+
+    private HBox buildSearchResultRow(CourtCase c, int index) {
+        Label numLabel = new Label(c.getCaseNumber() != null ? c.getCaseNumber() : "No Number");
+        numLabel.setFont(Font.font("System", FontWeight.BOLD, 13));
+        numLabel.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+            return "-fx-text-fill: " + tm.sidebarText() + ";";
+        }, tm.darkModeProperty()));
+
+        String catColor = categoryColor(c.getCaseCategory());
+        Label catBadge = new Label(c.getCaseCategory() != null ? c.getCaseCategory() : "Other");
+        catBadge.setFont(Font.font("System", FontWeight.BOLD, 9));
+        catBadge.setStyle(String.format("-fx-background-color: %s22; -fx-text-fill: %s; -fx-background-radius: 4; -fx-padding: 2 6; -fx-font-size: 9px;", catColor, catColor));
+
+        VBox leftCol = new VBox(4, numLabel, catBadge);
+        leftCol.setMinWidth(140);
+        leftCol.setPrefWidth(140);
+
+        String titleText = c.getCaseTitle() != null ? c.getCaseTitle() : "Untitled Case";
+        if (titleText.length() > 45) {
+            titleText = titleText.substring(0, 42) + "...";
+        }
+        Label titleLabel = new Label(titleText);
+        titleLabel.setFont(Font.font("System", FontWeight.SEMI_BOLD, 12));
+        titleLabel.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+            return "-fx-text-fill: " + tm.sidebarText() + ";";
+        }, tm.darkModeProperty()));
+
+        StringBuilder details = new StringBuilder();
+        if (c.getAccusedName() != null && !c.getAccusedName().isBlank()) {
+            details.append("Accused: ").append(c.getAccusedName().trim());
+        }
+        if (c.getJudgeName() != null && !c.getJudgeName().isBlank()) {
+            if (details.length() > 0) details.append("  •  ");
+            details.append("Judge: ").append(c.getJudgeName().trim());
+        }
+        Label detailsLabel = new Label(details.toString());
+        detailsLabel.setFont(Font.font("System", 10));
+        detailsLabel.getStyleClass().add("text-muted");
+
+        VBox centerCol = new VBox(4, titleLabel, detailsLabel);
+        HBox.setHgrow(centerCol, Priority.ALWAYS);
+
+        String dateText = c.getFilingDate() != null ? c.getFilingDate().format(DateTimeFormatter.ofPattern("yyyy-MM-dd")) : "No Date";
+        Label dateLabel = new Label(dateText);
+        dateLabel.setFont(Font.font("System", 10));
+        dateLabel.getStyleClass().add("text-muted");
+
+        String statusColor = statusColor(c.getCaseStatus());
+        Label statusBadge = new Label(c.getCaseStatus() != null ? c.getCaseStatus() : "Registered");
+        statusBadge.setFont(Font.font("System", FontWeight.BOLD, 9));
+        statusBadge.setStyle(String.format("-fx-background-color: %s22; -fx-text-fill: %s; -fx-background-radius: 4; -fx-padding: 2 6; -fx-font-size: 9px;", statusColor, statusColor));
+
+        VBox rightCol = new VBox(4, dateLabel, statusBadge);
+        rightCol.setAlignment(Pos.TOP_RIGHT);
+        rightCol.setMinWidth(90);
+
+        HBox row = new HBox(12, leftCol, centerCol, rightCol);
+        row.setPadding(new Insets(10, 14, 10, 14));
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.setCursor(javafx.scene.Cursor.HAND);
+
+        row.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+            boolean dark = tm.isDark();
+            String border = dark ? "#2e2e2e" : "#f0efe9";
+            return String.format("-fx-border-color: transparent transparent %s transparent; -fx-border-width: 0 0 1 0; -fx-background-color: transparent;", border);
+        }, tm.darkModeProperty()));
+
+        row.setOnMouseEntered(e -> {
+            if (selectedSearchResultIndex != index) {
+                highlightSearchResult(index, false);
+            }
+        });
+
+        row.setOnMouseClicked(e -> {
+            navigateToCase(c);
+        });
+
+        return row;
+    }
+
+    private String categoryColor(String cat) {
+        if (cat == null) return "#888888";
+        return switch (cat) {
+            case "Criminal" -> tm.accentRed();
+            case "Traffic" -> tm.accentOrange();
+            case "Civil" -> tm.accentBlue();
+            case "Succession" -> tm.accentPurple();
+            case "Children" -> "#d55e8a";
+            default -> "#888888";
+        };
+    }
+
+    private String statusColor(String status) {
+        if (status == null) return "#888888";
+        return switch (status) {
+            case "Registered" -> tm.accentGreen();
+            case "Mention" -> tm.accentOrange();
+            case "Hearing" -> "#c9a227";
+            case "Ruling" -> tm.accentBlue();
+            case "Appeal" -> tm.accentPurple();
+            case "Closed" -> "#9a9a9a";
+            default -> "#888888";
+        };
+    }
+
+    private void navigateSearchResults(int direction) {
+        if (currentSearchResults.isEmpty()) return;
+
+        int newIndex = selectedSearchResultIndex + direction;
+        if (newIndex < 0) {
+            newIndex = currentSearchResults.size() - 1;
+        } else if (newIndex >= currentSearchResults.size()) {
+            newIndex = 0;
+        }
+
+        highlightSearchResult(newIndex, true);
+    }
+
+    private void highlightSearchResult(int index, boolean scroll) {
+        if (selectedSearchResultIndex >= 0 && selectedSearchResultIndex < searchResultsList.getChildren().size()) {
+            HBox prevRow = (HBox) searchResultsList.getChildren().get(selectedSearchResultIndex);
+            prevRow.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+                boolean dark = tm.isDark();
+                String border = dark ? "#2e2e2e" : "#f0efe9";
+                return String.format("-fx-border-color: transparent transparent %s transparent; -fx-border-width: 0 0 1 0; -fx-background-color: transparent;", border);
+            }, tm.darkModeProperty()));
+        }
+
+        selectedSearchResultIndex = index;
+
+        if (selectedSearchResultIndex >= 0 && selectedSearchResultIndex < searchResultsList.getChildren().size()) {
+            HBox newRow = (HBox) searchResultsList.getChildren().get(selectedSearchResultIndex);
+
+            newRow.styleProperty().bind(javafx.beans.binding.Bindings.createStringBinding(() -> {
+                boolean dark = tm.isDark();
+                String border = dark ? "#2e2e2e" : "#f0efe9";
+                String bg = dark ? "#ffffff14" : "#0000000a";
+                return String.format("-fx-border-color: transparent transparent %s transparent; -fx-border-width: 0 0 1 0; -fx-background-color: %s;", border, bg);
+            }, tm.darkModeProperty()));
+
+            if (scroll) {
+                double scrollHeight = searchResultsList.getBoundsInLocal().getHeight();
+                double nodeY = newRow.getBoundsInParent().getMinY();
+                double viewportHeight = resultsScrollPane.getViewportBounds().getHeight();
+
+                if (scrollHeight > viewportHeight) {
+                    double vValue = nodeY / (scrollHeight - viewportHeight);
+                    resultsScrollPane.setVvalue(vValue);
+                }
+            }
+        }
+    }
+
+    private void selectCurrentSearchHighlight() {
+        if (selectedSearchResultIndex >= 0 && selectedSearchResultIndex < currentSearchResults.size()) {
+            CourtCase c = currentSearchResults.get(selectedSearchResultIndex);
+            navigateToCase(c);
+        } else if (!currentSearchResults.isEmpty()) {
+            navigateToCase(currentSearchResults.get(0));
+        }
+    }
+
+    private void navigateToCase(CourtCase c) {
+        hideSearchResults();
+        globalSearchField.clear();
+        root.requestFocus();
+        showCaseDetail(c);
+    }
+
+    private void hideSearchResults() {
+        if (searchResultsOverlay != null) {
+            searchResultsOverlay.setVisible(false);
+            searchResultsOverlay.setManaged(false);
+        }
+    }
+
+    private void showSearchResults() {
+        if (searchResultsOverlay != null && !searchResultsList.getChildren().isEmpty()) {
+            searchResultsOverlay.setVisible(true);
+            searchResultsOverlay.setManaged(true);
+            searchResultsOverlay.toFront();
+        }
+    }
+
+    private void handleUpdateBarRemoval() {
+        if (updateBar != null) {
+            mainLayout.getChildren().remove(updateBar);
+            updateBar = null;
+        }
     }
 
     private VBox buildSidebar() {
@@ -962,6 +1402,11 @@ public class MainView {
     }
 
     public void showCaseDetail(CourtCase courtCase) {
+        if (showingDetail) {
+            if (!contentArea.getChildren().isEmpty()) {
+                contentArea.getChildren().remove(contentArea.getChildren().size() - 1);
+            }
+        }
         hideCurrentCachedView();
         showingDetail = true;
         CaseDetailView detailView = new CaseDetailView(courtCase, this::onBack, this::showPersonDetail, this::enterBenchMode);
@@ -976,9 +1421,20 @@ public class MainView {
             } else if (e.isControlDown() && e.getCode() == KeyCode.N) {
                 openNewCaseDialog();
                 e.consume();
-            } else if (e.getCode() == KeyCode.ESCAPE && showingDetail) {
-                onBack();
-                e.consume();
+            } else if (e.isControlDown() && (e.getCode() == KeyCode.F || e.getCode() == KeyCode.K)) {
+                if (globalSearchField != null) {
+                    globalSearchField.requestFocus();
+                    globalSearchField.selectAll();
+                    e.consume();
+                }
+            } else if (e.getCode() == KeyCode.ESCAPE) {
+                if (searchResultsOverlay != null && searchResultsOverlay.isVisible()) {
+                    hideSearchResults();
+                    e.consume();
+                } else if (showingDetail) {
+                    onBack();
+                    e.consume();
+                }
             } else if (e.isControlDown() && e.getCode() == KeyCode.DIGIT1) {
                 navigateTo("dashboard");
                 e.consume();
@@ -1064,6 +1520,11 @@ public class MainView {
     }
 
     public void showPersonDetail(Person person) {
+        if (showingDetail) {
+            if (!contentArea.getChildren().isEmpty()) {
+                contentArea.getChildren().remove(contentArea.getChildren().size() - 1);
+            }
+        }
         hideCurrentCachedView();
         showingDetail = true;
         PersonDetailView detailView = new PersonDetailView(person, this::onBack);

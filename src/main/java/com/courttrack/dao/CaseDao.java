@@ -210,23 +210,70 @@ public class CaseDao {
         return null;
     }
 
+    private String tryNormalizeDate(String query) {
+        String trimmed = query.trim();
+        // DD/MM/YYYY to YYYY-MM-DD
+        if (trimmed.matches("\\d{2}/\\d{2}/\\d{4}")) {
+            String[] parts = trimmed.split("/");
+            return parts[2] + "-" + parts[1] + "-" + parts[0];
+        }
+        // DD-MM-YYYY to YYYY-MM-DD
+        if (trimmed.matches("\\d{2}-\\d{2}-\\d{4}")) {
+            String[] parts = trimmed.split("-");
+            return parts[2] + "-" + parts[1] + "-" + parts[0];
+        }
+        // DD/MM/YY to 20YY-MM-DD
+        if (trimmed.matches("\\d{2}/\\d{2}/\\d{2}")) {
+            String[] parts = trimmed.split("/");
+            return "20" + parts[2] + "-" + parts[1] + "-" + parts[0];
+        }
+        // DD-MM-YY to 20YY-MM-DD
+        if (trimmed.matches("\\d{2}-\\d{2}-\\d{2}")) {
+            String[] parts = trimmed.split("-");
+            return "20" + parts[2] + "-" + parts[1] + "-" + parts[0];
+        }
+        // DD/MM to -MM-DD
+        if (trimmed.matches("\\d{2}/\\d{2}")) {
+            String[] parts = trimmed.split("/");
+            return "-" + parts[1] + "-" + parts[0];
+        }
+        // DD-MM to -MM-DD
+        if (trimmed.matches("\\d{2}-\\d{2}")) {
+            String[] parts = trimmed.split("-");
+            return "-" + parts[1] + "-" + parts[0];
+        }
+        return query;
+    }
+
     public List<CourtCase> search(String query) {
         List<CourtCase> list = new ArrayList<>();
+        String normalizedQuery = tryNormalizeDate(query);
         String sql = SELECT_WITH_CHARGE + """
              WHERE cc.is_deleted = 0
-             AND (cc.case_number LIKE ? OR cc.case_title LIKE ? OR cc.case_category LIKE ? OR cc.court_id LIKE ? OR ch.particulars LIKE ?)
+             AND (
+                 cc.case_number LIKE ?
+                 OR cc.case_title LIKE ?
+                 OR cc.case_category LIKE ?
+                 OR cc.court_name LIKE ?
+                 OR ch.particulars LIKE ?
+                 OR cc.judge_name LIKE ?
+                 OR cc.accused_name LIKE ?
+                 OR cc.complainant_name LIKE ?
+                 OR cc.prosecution_counsel LIKE ?
+                 OR CAST(cc.filing_date AS VARCHAR) LIKE ?
+             )
              ORDER BY cc.filing_date DESC
         """;
         try (Connection conn = db.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
-            String pattern = "%" + query + "%";
-            for (int i = 1; i <= 5; i++) ps.setString(i, pattern);
+            String pattern = "%" + normalizedQuery + "%";
+            for (int i = 1; i <= 10; i++) ps.setString(i, pattern);
             ResultSet rs = ps.executeQuery();
             while (rs.next()) {
                 list.add(mapRowWithCharge(rs));
             }
         } catch (SQLException e) {
-            LOGGER.severe("Database error: " + e.getMessage());
+            LOGGER.severe("Database error in search: " + e.getMessage());
         }
         return list;
     }
