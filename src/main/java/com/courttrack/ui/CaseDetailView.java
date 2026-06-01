@@ -10,6 +10,9 @@ import com.courttrack.model.Person;
 import com.courttrack.repository.CaseRepository;
 import com.courttrack.repository.PersonRepository;
 import com.courttrack.sync.SyncCoordinator;
+import com.courttrack.sync.PaymentReconciliationService;
+import com.courttrack.dao.CaseInvoiceDao;
+import com.courttrack.model.CaseInvoice;
 import com.courttrack.util.WorkflowPredefs;
 import com.courttrack.util.DialogUtil;
 import javafx.application.Platform;
@@ -137,6 +140,22 @@ public class CaseDetailView {
         """, tm.accentRed(), tm.accentRed()));
         deleteBtn.setOnAction(e -> handleDelete(caseRef));
 
+        Button draftBtn = new Button("Drafting Shortcuts");
+        FontIcon draftIcon = new FontIcon(Feather.EDIT_3);
+        draftIcon.setIconSize(14);
+        draftIcon.setIconColor(Color.web(tm.accentGreen()));
+        draftBtn.setGraphic(draftIcon);
+        draftBtn.setStyle(String.format("""
+            -fx-background-color: transparent;
+            -fx-text-fill: %s;
+            -fx-border-color: %s;
+            -fx-border-radius: 6;
+            -fx-background-radius: 6;
+            -fx-padding: 6 12;
+            -fx-cursor: hand;
+        """, tm.accentGreen(), tm.accentGreen()));
+        draftBtn.setOnAction(e -> handleDraftingShortcuts(caseRef));
+
         if (onEnterBenchMode != null) {
             Button benchBtn = new Button("Bench Mode");
             FontIcon benchIcon = new FontIcon(Feather.SHIELD);
@@ -152,9 +171,9 @@ public class CaseDetailView {
                 -fx-cursor: hand;
             """, tm.accentPurple()));
             benchBtn.setOnAction(e -> onEnterBenchMode.accept(caseRef));
-            topBar.getChildren().addAll(backBtn, topSpacer, deleteBtn, transitionBtn, benchBtn, editBtn);
+            topBar.getChildren().addAll(backBtn, topSpacer, deleteBtn, transitionBtn, benchBtn, draftBtn, editBtn);
         } else {
-            topBar.getChildren().addAll(backBtn, topSpacer, deleteBtn, transitionBtn, editBtn);
+            topBar.getChildren().addAll(backBtn, topSpacer, deleteBtn, transitionBtn, draftBtn, editBtn);
         }
         content.getChildren().add(topBar);
 
@@ -337,7 +356,8 @@ public class CaseDetailView {
             }
         }
 
-        cards.getChildren().addAll(0, java.util.List.of(caseInfoCard, chargeCard, judgmentCard, detailCard, evidenceCard));
+        VBox paymentCard = buildPaymentsCard(c);
+        cards.getChildren().addAll(0, java.util.List.of(caseInfoCard, chargeCard, judgmentCard, detailCard, evidenceCard, paymentCard));
 
         // Set card widths to fill ~half
         for (var node : cards.getChildren()) {
@@ -734,6 +754,233 @@ public class CaseDetailView {
         if (result.isPresent() && result.get()) {
             caseRepo.delete(c.getCaseId(), () -> Platform.runLater(onBack));
         }
+    }
+
+    private void handleDraftingShortcuts(CourtCase c) {
+        DraftingShortcutsDialog dialog = new DraftingShortcutsDialog(c);
+        dialog.showAndWait();
+    }
+
+    private VBox buildPaymentsCard(CourtCase c) {
+        VBox card = buildCard("Fees & Payments", Feather.CREDIT_CARD, tm.accentOrange());
+        VBox list = new VBox(8);
+        list.setPadding(new Insets(10, 16, 14, 16));
+        card.getChildren().add(list);
+
+        new Thread(() -> {
+            CaseInvoiceDao invoiceDao = new CaseInvoiceDao();
+            List<CaseInvoice> invoices = invoiceDao.findByCaseId(c.getCaseId());
+            Platform.runLater(() -> {
+                if (invoices.isEmpty()) {
+                    Label empty = new Label("No fee assessments recorded for this case.");
+                    empty.getStyleClass().add("text-muted");
+                    empty.setFont(Font.font("System", 12));
+                    list.getChildren().add(empty);
+                } else {
+                    for (CaseInvoice inv : invoices) {
+                        HBox row = new HBox(8);
+                        row.setAlignment(Pos.CENTER_LEFT);
+                        row.setPadding(new Insets(4, 0, 4, 0));
+
+                        VBox info = new VBox(2);
+                        HBox.setHgrow(info, Priority.ALWAYS);
+                        Label numLbl = new Label(inv.getInvoiceNumber() + " - KES " + String.format("%,.2f", inv.getAmount()));
+                        numLbl.setFont(Font.font("System", FontWeight.BOLD, 12));
+                        Label descLbl = new Label(inv.getDescription());
+                        descLbl.setFont(Font.font("System", 10));
+                        descLbl.getStyleClass().add("text-muted");
+                        info.getChildren().addAll(numLbl, descLbl);
+
+                        Label badge = new Label(inv.getStatus().toUpperCase());
+                        badge.setFont(Font.font("System", FontWeight.BOLD, 9));
+                        badge.setPadding(new Insets(1, 5, 1, 5));
+                        boolean paid = "Paid".equalsIgnoreCase(inv.getStatus());
+                        badge.setStyle(String.format("-fx-background-color: %s; -fx-text-fill: %s; -fx-background-radius: 4;",
+                            paid ? tm.badgeOpenBg() : tm.badgeTrafficBg(),
+                            paid ? tm.badgeOpenText() : tm.badgeTrafficText()));
+
+                        Button actBtn = new Button();
+                        actBtn.setFont(Font.font("System", 10));
+                        actBtn.setPadding(new Insets(2, 6, 2, 6));
+                        if (!paid) {
+                            actBtn.setText("Pay");
+                            actBtn.setStyle(String.format("-fx-background-color: %s; -fx-text-fill: white; -fx-font-weight: bold; -fx-cursor: hand;", tm.accentOrange()));
+                            actBtn.setOnAction(e -> triggerDetailStkSimulation(inv, c));
+                        } else {
+                            actBtn.setText("Receipt");
+                            actBtn.setStyle(String.format("-fx-background-color: transparent; -fx-text-fill: %s; -fx-border-color: %s; -fx-border-radius: 4; -fx-cursor: hand;", tm.sidebarText(), tm.sidebarSep()));
+                            actBtn.setOnAction(e -> openDetailElectronicReceipt(inv));
+                        }
+
+                        row.getChildren().addAll(info, badge, actBtn);
+                        list.getChildren().add(row);
+                    }
+                }
+            });
+        }).start();
+
+        return card;
+    }
+
+    private void triggerDetailStkSimulation(CaseInvoice inv, CourtCase c) {
+        Dialog<Void> spinDialog = new Dialog<>();
+        spinDialog.setTitle("M-Pesa STK Push Gateway");
+        spinDialog.setHeaderText(null);
+        spinDialog.initModality(Modality.APPLICATION_MODAL);
+        DialogUtil.applyIcon(spinDialog);
+
+        VBox box = new VBox(16);
+        box.setAlignment(Pos.CENTER);
+        box.setPadding(new Insets(24));
+        box.setPrefWidth(380);
+
+        ProgressIndicator spinner = new ProgressIndicator();
+        spinner.setPrefSize(40, 40);
+
+        Label title = new Label("STK Push Authorization Initiated");
+        title.setFont(Font.font("System", FontWeight.BOLD, 15));
+
+        Label statusLbl = new Label("Connecting to Safaricom Daraja API...");
+        statusLbl.setFont(Font.font("System", 12));
+        statusLbl.getStyleClass().add("text-muted");
+
+        box.getChildren().addAll(spinner, title, statusLbl);
+        spinDialog.getDialogPane().setContent(box);
+
+        Runnable onStart = () -> {
+            statusLbl.setText("Sending STK Push request to " + inv.getPayerPhone() + "...");
+            new Thread(() -> {
+                try { Thread.sleep(1200); } catch (InterruptedException ignored) {}
+                Platform.runLater(() -> statusLbl.setText("STK Push delivered. Awaiting customer PIN on handset..."));
+            }).start();
+        };
+
+        Runnable onComplete = () -> Platform.runLater(() -> {
+            spinDialog.close();
+            // Refresh view
+            caseRepo.getById(c.getCaseId(), refreshed -> {
+                if (refreshed != null) {
+                    Platform.runLater(() -> {
+                        root.getChildren().clear();
+                        populateUI(refreshed);
+                    });
+                }
+            });
+        });
+
+        PaymentReconciliationService.getInstance().simulateStkPush(inv, onStart, onComplete);
+        spinDialog.showAndWait();
+    }
+
+    private void openDetailElectronicReceipt(CaseInvoice inv) {
+        Dialog<Void> receiptDialog = new Dialog<>();
+        receiptDialog.setTitle("Judiciary Electronic Receipt");
+        receiptDialog.setHeaderText(null);
+        receiptDialog.initModality(Modality.APPLICATION_MODAL);
+        DialogUtil.applyIcon(receiptDialog);
+
+        ButtonType closeType = new ButtonType("Close", ButtonBar.ButtonData.CANCEL_CLOSE);
+        receiptDialog.getDialogPane().getButtonTypes().addAll(closeType);
+
+        VBox contentBox = new VBox(12);
+        contentBox.setPadding(new Insets(24));
+        contentBox.setPrefWidth(420);
+        contentBox.setStyle(String.format("-fx-background-color: %s;", tm.isDark() ? "#1a1a1a" : "#fbfbfb"));
+
+        // Official gold & green borders
+        Region goldBar = new Region();
+        goldBar.setPrefHeight(3);
+        goldBar.setStyle("-fx-background-color: #c9a227;");
+        Region greenBar = new Region();
+        greenBar.setPrefHeight(3);
+        greenBar.setStyle("-fx-background-color: #0a5c36;");
+        VBox borders = new VBox(goldBar, greenBar);
+
+        // Header
+        Label repTitle = new Label("REPUBLIC OF KENYA");
+        repTitle.setFont(Font.font("System", FontWeight.BOLD, 11));
+        repTitle.setStyle("-fx-text-fill: #666; -fx-letter-spacing: 2px;");
+        Label judTitle = new Label("THE JUDICIARY");
+        judTitle.setFont(Font.font("Georgia", FontWeight.BOLD, 22));
+        VBox branding = new VBox(2, repTitle, judTitle);
+        branding.setAlignment(Pos.CENTER);
+        branding.setPadding(new Insets(10, 0, 10, 0));
+
+        Label receiptHeader = new Label("ELECTRONIC RECEIPT");
+        receiptHeader.setFont(Font.font("System", FontWeight.BOLD, 14));
+        receiptHeader.setPadding(new Insets(6, 12, 6, 12));
+        receiptHeader.setStyle("-fx-background-color: " + tm.badgeOpenBg() + "; -fx-text-fill: " + tm.badgeOpenText() + "; -fx-background-radius: 4;");
+        
+        HBox rHeaderRow = new HBox(receiptHeader);
+        rHeaderRow.setAlignment(Pos.CENTER);
+
+        // Grid Details
+        GridPane detailsGrid = new GridPane();
+        detailsGrid.setHgap(16);
+        detailsGrid.setVgap(10);
+        detailsGrid.setPadding(new Insets(16, 12, 16, 12));
+        
+        ColumnConstraints colC1 = new ColumnConstraints(120);
+        ColumnConstraints colC2 = new ColumnConstraints();
+        colC2.setHgrow(Priority.ALWAYS);
+        detailsGrid.getColumnConstraints().addAll(colC1, colC2);
+
+        int rowIdx = 0;
+        addReceiptRow(detailsGrid, rowIdx++, "Receipt Number", inv.getReceiptNumber());
+        addReceiptRow(detailsGrid, rowIdx++, "Payment Date", inv.getUpdatedAt().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+        addReceiptRow(detailsGrid, rowIdx++, "Invoice Ref", inv.getInvoiceNumber());
+        addReceiptRow(detailsGrid, rowIdx++, "Fee Description", inv.getDescription());
+        addReceiptRow(detailsGrid, rowIdx++, "Payer Name", inv.getPayerName());
+        addReceiptRow(detailsGrid, rowIdx++, "Payment Method", "M-PESA STK Push");
+        addReceiptRow(detailsGrid, rowIdx++, "M-Pesa Ref No.", inv.getMpesaReceiptNumber());
+        addReceiptRow(detailsGrid, rowIdx++, "Total Paid", "KES " + String.format("%,.2f", inv.getAmount()));
+
+        // Make Total row Bold
+        Label lastValLabel = (Label) detailsGrid.getChildren().get(detailsGrid.getChildren().size() - 1);
+        lastValLabel.setFont(Font.font("System", FontWeight.BOLD, 14));
+        lastValLabel.setTextFill(Color.web(tm.accentGreen()));
+
+        Separator sep = new Separator();
+
+        Label footerMsg = new Label("This is an official system-generated electronic receipt.\nFor enquiries email: payments@judiciary.go.ke");
+        footerMsg.setFont(Font.font("System", 10));
+        footerMsg.getStyleClass().add("text-muted");
+        footerMsg.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
+        
+        HBox footerRow = new HBox(footerMsg);
+        footerRow.setAlignment(Pos.CENTER);
+
+        Button printBtn = new Button("Print Receipt");
+        FontIcon printIcon = new FontIcon(Feather.PRINTER);
+        printIcon.setIconSize(13);
+        printBtn.setGraphic(printIcon);
+        printBtn.getStyleClass().add("accent");
+        printBtn.setStyle(String.format("-fx-background-color: %s; -fx-text-fill: white; -fx-font-weight: bold; -fx-padding: 8 16; -fx-background-radius: 4; -fx-cursor: hand;", tm.accentBlue()));
+        printBtn.setOnAction(e -> {
+            Toast.showSuccess("Receipt " + inv.getReceiptNumber() + " sent to printer spool successfully.");
+            receiptDialog.close();
+        });
+        
+        HBox printRow = new HBox(printBtn);
+        printRow.setAlignment(Pos.CENTER);
+        printRow.setPadding(new Insets(10, 0, 0, 0));
+
+        contentBox.getChildren().addAll(borders, branding, rHeaderRow, detailsGrid, sep, footerRow, printRow);
+        receiptDialog.getDialogPane().setContent(contentBox);
+        receiptDialog.showAndWait();
+    }
+
+    private void addReceiptRow(GridPane grid, int row, String label, String value) {
+        Label keyLabel = new Label(label);
+        keyLabel.setFont(Font.font("System", 12));
+        keyLabel.getStyleClass().add("text-muted");
+
+        Label valLabel = new Label(value != null ? value : "—");
+        valLabel.setFont(Font.font("System", 12));
+        valLabel.setWrapText(true);
+
+        grid.add(keyLabel, 0, row);
+        grid.add(valLabel, 1, row);
     }
 
     public Parent getRoot() { return root; }

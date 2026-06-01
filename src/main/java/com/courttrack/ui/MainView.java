@@ -95,6 +95,7 @@ public class MainView {
     private DashboardView cachedDashboard;
     private CaseListView cachedCases;
     private OffenderListView cachedOffenders;
+    private RegistryPortalView cachedRegistryPortal;
     private ReportsView cachedReports;
     private BenchModeView cachedBenchMode;
 
@@ -633,6 +634,7 @@ public class MainView {
                 createNavButton("Dashboard", "dashboard", Feather.HOME),
                 createNavButton("Cases", "cases", Feather.FOLDER),
                 createNavButton("Offenders", "offenders", Feather.USERS),
+                createNavButton("Registry Portal", "ecitizen_payments", Feather.CREDIT_CARD),
                 createNavButton("Reports", "reports", Feather.BAR_CHART_2),
                 createNavButton("Bench Mode", "bench_mode", Feather.SHIELD));
 
@@ -854,8 +856,9 @@ public class MainView {
             case "dashboard" -> 0;
             case "cases" -> 1;
             case "offenders" -> 2;
-            case "reports" -> 3;
-            case "bench_mode" -> 4;
+            case "ecitizen_payments" -> 3;
+            case "reports" -> 4;
+            case "bench_mode" -> 5;
             default -> 0;
         };
         if (idx < navButtons.size()) {
@@ -1273,6 +1276,7 @@ public class MainView {
                     this::showCaseDetail);
             cachedCases = new CaseListView(this::showCaseDetail);
             cachedOffenders = new OffenderListView(this::showPersonDetail);
+            cachedRegistryPortal = new RegistryPortalView(this::showCaseDetail);
             cachedReports = new ReportsView(this::showCaseDetail);
             cachedBenchMode = new BenchModeView(this::showCaseDetail, () -> {
                 navigateTo(previousPage != null && !previousPage.equals("bench_mode") ? previousPage : "dashboard");
@@ -1284,6 +1288,8 @@ public class MainView {
             cachedCases.getRoot().setManaged(false);
             cachedOffenders.getRoot().setVisible(false);
             cachedOffenders.getRoot().setManaged(false);
+            cachedRegistryPortal.getRoot().setVisible(false);
+            cachedRegistryPortal.getRoot().setManaged(false);
             cachedReports.getRoot().setVisible(false);
             cachedReports.getRoot().setManaged(false);
             cachedBenchMode.getRoot().setVisible(false);
@@ -1293,6 +1299,7 @@ public class MainView {
                     cachedDashboard.getRoot(),
                     cachedCases.getRoot(),
                     cachedOffenders.getRoot(),
+                    cachedRegistryPortal.getRoot(),
                     cachedReports.getRoot(),
                     cachedBenchMode.getRoot());
         }
@@ -1303,6 +1310,10 @@ public class MainView {
         cachedCases.getRoot().setManaged(false);
         cachedOffenders.getRoot().setVisible(false);
         cachedOffenders.getRoot().setManaged(false);
+        if (cachedRegistryPortal != null) {
+            cachedRegistryPortal.getRoot().setVisible(false);
+            cachedRegistryPortal.getRoot().setManaged(false);
+        }
         if (cachedReports != null) {
             cachedReports.getRoot().setVisible(false);
             cachedReports.getRoot().setManaged(false);
@@ -1333,6 +1344,11 @@ public class MainView {
                 cachedOffenders.getRoot().setVisible(true);
                 cachedOffenders.getRoot().setManaged(true);
                 cachedOffenders.refresh();
+            }
+            case "ecitizen_payments" -> {
+                cachedRegistryPortal.getRoot().setVisible(true);
+                cachedRegistryPortal.getRoot().setManaged(true);
+                cachedRegistryPortal.refresh();
             }
             case "reports" -> {
                 cachedReports.getRoot().setVisible(true);
@@ -1373,6 +1389,10 @@ public class MainView {
             cachedOffenders.getRoot().setVisible(false);
             cachedOffenders.getRoot().setManaged(false);
         }
+        if (cachedRegistryPortal != null) {
+            cachedRegistryPortal.getRoot().setVisible(false);
+            cachedRegistryPortal.getRoot().setManaged(false);
+        }
         if (cachedReports != null) {
             cachedReports.getRoot().setVisible(false);
             cachedReports.getRoot().setManaged(false);
@@ -1391,8 +1411,9 @@ public class MainView {
             case "dashboard" -> 0;
             case "cases" -> 1;
             case "offenders" -> 2;
-            case "reports" -> 3;
-            case "bench_mode" -> 4;
+            case "ecitizen_payments" -> 3;
+            case "reports" -> 4;
+            case "bench_mode" -> 5;
             default -> 0;
         };
         if (idx < navButtons.size()) {

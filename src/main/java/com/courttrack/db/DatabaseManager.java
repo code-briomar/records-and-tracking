@@ -334,6 +334,25 @@ public class DatabaseManager {
                 )
             """);
 
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS case_invoice (
+                    invoice_id VARCHAR(255) PRIMARY KEY,
+                    case_id VARCHAR(255),
+                    invoice_number VARCHAR(100) UNIQUE NOT NULL,
+                    amount DOUBLE NOT NULL,
+                    description VARCHAR(255),
+                    payer_name VARCHAR(255),
+                    payer_phone VARCHAR(50),
+                    status VARCHAR(50) NOT NULL DEFAULT 'Unpaid',
+                    mpesa_checkout_id VARCHAR(255),
+                    mpesa_receipt_number VARCHAR(255),
+                    receipt_number VARCHAR(255) UNIQUE,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (case_id) REFERENCES court_case(case_id)
+                )
+            """);
+
             // --- Migrations for existing databases ---
             migrateSchema(stmt);
 
@@ -466,6 +485,20 @@ public class DatabaseManager {
                 VALUES ('admin-001', 'admin@courttrack.ke', 'System Administrator', 'admin',
                         'placeholder_hash', 'placeholder_salt', 'court-nairobi-mc', 'COURT_ADMIN', 'ACTIVE')
             """);
+        }
+
+        // Seed initial dummy invoices if empty
+        var rsInvoice = conn.createStatement().executeQuery("SELECT COUNT(*) FROM case_invoice");
+        rsInvoice.next();
+        if (rsInvoice.getInt(1) == 0) {
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("""
+                    INSERT INTO case_invoice (invoice_id, case_id, invoice_number, amount, description, payer_name, payer_phone, status, mpesa_checkout_id, mpesa_receipt_number, receipt_number)
+                    VALUES 
+                    ('inv-seed-001', NULL, 'INV-2026-0081', 1500.00, 'Civil Filing Fee (Assessment)', 'John Kamau', '+254712345678', 'Unpaid', 'ws_CO_26052026113824123', NULL, NULL),
+                    ('inv-seed-002', NULL, 'INV-2026-0082', 4500.00, 'Succession Petition Fee', 'Mary Wambui', '+254722998877', 'Paid', 'ws_CO_26052026113824124', 'QEG71SLK90', 'JUD-REC-2026-004812')
+                """);
+            }
         }
     }
 }
