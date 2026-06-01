@@ -262,6 +262,22 @@ public class DatabaseManager {
             """);
 
             stmt.execute("""
+                CREATE TABLE IF NOT EXISTS case_annotation (
+                    annotation_id VARCHAR(255) PRIMARY KEY,
+                    document_id VARCHAR(255) NOT NULL,
+                    start_char INT NOT NULL,
+                    end_char INT NOT NULL,
+                    highlighted_text TEXT,
+                    note_text TEXT,
+                    color VARCHAR(50),
+                    legal_point VARCHAR(255),
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    created_by VARCHAR(255),
+                    FOREIGN KEY (document_id) REFERENCES case_document(document_id) ON DELETE CASCADE
+                )
+            """);
+
+            stmt.execute("""
                 CREATE TABLE IF NOT EXISTS audit_log (
                     log_id VARCHAR(255) PRIMARY KEY,
                     timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

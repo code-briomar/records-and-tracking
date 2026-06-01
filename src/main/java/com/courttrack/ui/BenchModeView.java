@@ -33,6 +33,10 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import com.courttrack.dao.AnnotationDao;
+import com.courttrack.model.CaseAnnotation;
 
 public class BenchModeView {
     private final BorderPane root;
@@ -41,6 +45,8 @@ public class BenchModeView {
     private final ThemeManager tm = ThemeManager.getInstance();
     private final Consumer<CourtCase> onViewStandardDetail;
     private final Runnable onExit;
+    private final AnnotationDao annotationDao = new AnnotationDao();
+    private static final Map<String, String> documentTextCache = new ConcurrentHashMap<>();
 
     // Cases Lists
     private final ObservableList<CourtCase> allCases = FXCollections.observableArrayList();
@@ -85,6 +91,20 @@ public class BenchModeView {
 
     private CaseDocument activePleadingDoc;
     private CaseDocument activeOrderDoc;
+
+    // UI Elements for Annotations & Compare Mode
+    private Button compareBtn;
+    private SplitPane pleadingSplitPane;
+    private SplitPane orderSplitPane;
+    private VBox pleadingAnnotationsSidebar;
+    private VBox orderAnnotationsSidebar;
+    private VBox pleadingAnnotationsContainer;
+    private VBox orderAnnotationsContainer;
+    private Button togglePleadingAnnotationsBtn;
+    private Button toggleOrderAnnotationsBtn;
+    private boolean isComparingResponse = false;
+    private CaseDocument savedOrderDoc = null;
+    private Button backToOrdersBtn;
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd MMM yyyy");
 
@@ -475,7 +495,23 @@ public class BenchModeView {
         uploadPdfBtn.setTooltip(new Tooltip("Pick & Upload PDF Pleading"));
         uploadPdfBtn.setOnAction(e -> openPdfFileChooser("Pleading"));
 
-        selectorRow.getChildren().addAll(pleadingSelector, addPleadingBtn, uploadPdfBtn);
+        compareBtn = new Button();
+        FontIcon compareIcon = new FontIcon(Feather.GIT_PULL_REQUEST);
+        compareIcon.setIconSize(13);
+        compareIcon.setIconColor(Color.web(tm.accentPurple()));
+        compareBtn.setGraphic(compareIcon);
+        compareBtn.setStyle("-fx-background-color: transparent; -fx-cursor: hand; -fx-padding: 6;");
+        compareBtn.setTooltip(new Tooltip("Compare side-by-side with response"));
+        compareBtn.setDisable(true);
+        compareBtn.setOnAction(e -> {
+            if (isComparingResponse) {
+                stopComparisonMode();
+            } else {
+                startComparisonMode();
+            }
+        });
+
+        selectorRow.getChildren().addAll(pleadingSelector, compareBtn, addPleadingBtn, uploadPdfBtn);
 
         // Reader Sheet
         pleadingReader = new VBox(10);
@@ -498,7 +534,16 @@ public class BenchModeView {
         copyPleadingBtn.setTooltip(new Tooltip("Copy text to clipboard"));
         copyPleadingBtn.setOnAction(e -> copyTextAreaToClipboard(pleadingReaderArea, "Pleading"));
 
-        titleRow.getChildren().addAll(pleadingReaderTitle, copyPleadingBtn);
+        togglePleadingAnnotationsBtn = new Button();
+        FontIcon bookIcon = new FontIcon(Feather.BOOK_OPEN);
+        bookIcon.setIconSize(13);
+        bookIcon.setIconColor(Color.web(tm.accentBlue()));
+        togglePleadingAnnotationsBtn.setGraphic(bookIcon);
+        togglePleadingAnnotationsBtn.setStyle("-fx-background-color: transparent; -fx-cursor: hand; -fx-padding: 4;");
+        togglePleadingAnnotationsBtn.setTooltip(new Tooltip("Toggle annotations panel"));
+        togglePleadingAnnotationsBtn.setOnAction(e -> toggleAnnotations(pleadingSplitPane, pleadingAnnotationsSidebar, togglePleadingAnnotationsBtn));
+
+        titleRow.getChildren().addAll(pleadingReaderTitle, copyPleadingBtn, togglePleadingAnnotationsBtn);
 
         pleadingReaderMeta = new Label();
         pleadingReaderMeta.setFont(Font.font("System", 10));
@@ -510,9 +555,21 @@ public class BenchModeView {
         pleadingReaderArea = new TextArea("Select a pleading from the dropdown or Drag-and-Drop a PDF file here.");
         pleadingReaderArea.setEditable(false);
         pleadingReaderArea.setWrapText(true);
+        setupTextAreaContextMenu(pleadingReaderArea, "Pleading");
         VBox.setVgrow(pleadingReaderArea, Priority.ALWAYS);
 
-        pleadingReader.getChildren().addAll(titleRow, pleadingReaderMeta, sep, pleadingReaderArea);
+        // Setup SplitPane with sidebar
+        pleadingAnnotationsContainer = new VBox(8);
+        pleadingAnnotationsContainer.setFillWidth(true);
+        pleadingAnnotationsSidebar = buildAnnotationsSidebar("Pleading", pleadingReaderArea, pleadingAnnotationsContainer);
+        
+        VBox readerBody = new VBox(pleadingReaderArea);
+        VBox.setVgrow(readerBody, Priority.ALWAYS);
+        
+        pleadingSplitPane = new SplitPane(readerBody);
+        VBox.setVgrow(pleadingSplitPane, Priority.ALWAYS);
+
+        pleadingReader.getChildren().addAll(titleRow, pleadingReaderMeta, sep, pleadingSplitPane);
 
         box.getChildren().addAll(selectorRow, pleadingReader);
         return box;
@@ -592,6 +649,13 @@ public class BenchModeView {
         orderReaderTitle.setWrapText(true);
         HBox.setHgrow(orderReaderTitle, Priority.ALWAYS);
 
+        backToOrdersBtn = new Button("Back to Orders");
+        backToOrdersBtn.getStyleClass().add("accent");
+        backToOrdersBtn.setStyle("-fx-font-size: 11px; -fx-padding: 4 8;");
+        backToOrdersBtn.setVisible(false);
+        backToOrdersBtn.setManaged(false);
+        backToOrdersBtn.setOnAction(e -> stopComparisonMode());
+
         Button copyOrderBtn = new Button();
         FontIcon copyIcon = new FontIcon(Feather.COPY);
         copyIcon.setIconSize(13);
@@ -601,7 +665,16 @@ public class BenchModeView {
         copyOrderBtn.setTooltip(new Tooltip("Copy text to clipboard"));
         copyOrderBtn.setOnAction(e -> copyTextAreaToClipboard(orderReaderArea, "Order"));
 
-        titleRow.getChildren().addAll(orderReaderTitle, copyOrderBtn);
+        toggleOrderAnnotationsBtn = new Button();
+        FontIcon bookIcon = new FontIcon(Feather.BOOK_OPEN);
+        bookIcon.setIconSize(13);
+        bookIcon.setIconColor(Color.web(tm.accentOrange()));
+        toggleOrderAnnotationsBtn.setGraphic(bookIcon);
+        toggleOrderAnnotationsBtn.setStyle("-fx-background-color: transparent; -fx-cursor: hand; -fx-padding: 4;");
+        toggleOrderAnnotationsBtn.setTooltip(new Tooltip("Toggle annotations panel"));
+        toggleOrderAnnotationsBtn.setOnAction(e -> toggleAnnotations(orderSplitPane, orderAnnotationsSidebar, toggleOrderAnnotationsBtn));
+
+        titleRow.getChildren().addAll(orderReaderTitle, backToOrdersBtn, copyOrderBtn, toggleOrderAnnotationsBtn);
 
         orderReaderMeta = new Label();
         orderReaderMeta.setFont(Font.font("System", 10));
@@ -613,9 +686,21 @@ public class BenchModeView {
         orderReaderArea = new TextArea("Select an order from the dropdown or Drag-and-Drop a PDF file here.");
         orderReaderArea.setEditable(false);
         orderReaderArea.setWrapText(true);
+        setupTextAreaContextMenu(orderReaderArea, "Order");
         VBox.setVgrow(orderReaderArea, Priority.ALWAYS);
 
-        orderReader.getChildren().addAll(titleRow, orderReaderMeta, sep, orderReaderArea);
+        // Setup SplitPane with sidebar
+        orderAnnotationsContainer = new VBox(8);
+        orderAnnotationsContainer.setFillWidth(true);
+        orderAnnotationsSidebar = buildAnnotationsSidebar("Order", orderReaderArea, orderAnnotationsContainer);
+
+        VBox readerBody = new VBox(orderReaderArea);
+        VBox.setVgrow(readerBody, Priority.ALWAYS);
+
+        orderSplitPane = new SplitPane(readerBody);
+        VBox.setVgrow(orderSplitPane, Priority.ALWAYS);
+
+        orderReader.getChildren().addAll(titleRow, orderReaderMeta, sep, orderSplitPane);
 
         box.getChildren().addAll(selectorRow, orderReader);
         return box;
@@ -689,6 +774,32 @@ public class BenchModeView {
                 docs = caseDao.getDocuments(caseId);
             }
             
+            // Pre-extract/pre-cache documents in the background
+            for (CaseDocument d : docs) {
+                if (!documentTextCache.containsKey(d.getDocumentId())) {
+                    new Thread(() -> {
+                        try {
+                            String text = "";
+                            boolean isPdf = d.getName().toLowerCase().endsWith(".pdf") || "application/pdf".equalsIgnoreCase(d.getMimeType());
+                            if (isPdf) {
+                                if (d.getLocalPath() != null && !d.getLocalPath().isBlank()) {
+                                    try (PDDocument pdfDoc = PDDocument.load(new File(d.getLocalPath()))) {
+                                        PDFTextStripper stripper = new PDFTextStripper();
+                                        text = stripper.getText(pdfDoc);
+                                        documentTextCache.put(d.getDocumentId(), text);
+                                    }
+                                }
+                            } else {
+                                text = readDocumentFile(d);
+                                documentTextCache.put(d.getDocumentId(), text);
+                            }
+                        } catch (Exception e) {
+                            // Ignored in background pre-caching
+                        }
+                    }).start();
+                }
+            }
+            
             List<CaseDocument> pleadingsList = new ArrayList<>();
             List<CaseDocument> ordersList = new ArrayList<>();
             
@@ -735,19 +846,41 @@ public class BenchModeView {
         
         activePleadingDoc = doc;
         
+        if (documentTextCache.containsKey(doc.getDocumentId())) {
+            String text = documentTextCache.get(doc.getDocumentId());
+            pleadingReaderMeta.setText(String.format("Filed on %s | %s (Cached - Zero Lag)", dateStr, isPdf ? "PDF Document" : "Text Document"));
+            pleadingReaderArea.setText(text);
+            pleadingReaderArea.setScrollTop(0);
+            
+            loadAnnotationsForDocument(doc.getDocumentId(), pleadingReaderArea, pleadingAnnotationsContainer);
+            updateCompareButtonState();
+            return;
+        }
+
         if (isPdf) {
             pleadingReaderMeta.setText("Extracting PDF text...");
             pleadingReaderArea.setText("Extracting text from PDF, please wait...");
             
             new Thread(() -> {
-                try (PDDocument pdfDoc = PDDocument.load(new File(doc.getLocalPath()))) {
-                    PDFTextStripper stripper = new PDFTextStripper();
-                    String extractedText = stripper.getText(pdfDoc);
+                try {
+                    String extractedText;
+                    if (doc.getLocalPath() == null || doc.getLocalPath().isBlank()) {
+                        extractedText = "Document has no file associated with it.";
+                    } else {
+                        try (PDDocument pdfDoc = PDDocument.load(new File(doc.getLocalPath()))) {
+                            PDFTextStripper stripper = new PDFTextStripper();
+                            extractedText = stripper.getText(pdfDoc);
+                        }
+                    }
+                    
+                    documentTextCache.put(doc.getDocumentId(), extractedText);
                     
                     Platform.runLater(() -> {
                         pleadingReaderMeta.setText(String.format("Filed on %s | PDF Document (Selectable Text)", dateStr));
                         pleadingReaderArea.setText(extractedText);
                         pleadingReaderArea.setScrollTop(0);
+                        loadAnnotationsForDocument(doc.getDocumentId(), pleadingReaderArea, pleadingAnnotationsContainer);
+                        updateCompareButtonState();
                     });
                 } catch (Exception e) {
                     e.printStackTrace();
@@ -760,10 +893,13 @@ public class BenchModeView {
         } else {
             new Thread(() -> {
                 String text = readDocumentFile(doc);
+                documentTextCache.put(doc.getDocumentId(), text);
                 Platform.runLater(() -> {
                     pleadingReaderMeta.setText(String.format("Filed on %s | Size: %.1f KB", dateStr, doc.getFileSize() / 1024.0));
                     pleadingReaderArea.setText(text);
                     pleadingReaderArea.setScrollTop(0);
+                    loadAnnotationsForDocument(doc.getDocumentId(), pleadingReaderArea, pleadingAnnotationsContainer);
+                    updateCompareButtonState();
                 });
             }).start();
         }
@@ -778,19 +914,39 @@ public class BenchModeView {
         
         activeOrderDoc = doc;
         
+        if (documentTextCache.containsKey(doc.getDocumentId())) {
+            String text = documentTextCache.get(doc.getDocumentId());
+            orderReaderMeta.setText(String.format("Issued on %s | %s (Cached - Zero Lag)", dateStr, isPdf ? "PDF Document" : "Text Document"));
+            orderReaderArea.setText(text);
+            orderReaderArea.setScrollTop(0);
+            
+            loadAnnotationsForDocument(doc.getDocumentId(), orderReaderArea, orderAnnotationsContainer);
+            return;
+        }
+
         if (isPdf) {
             orderReaderMeta.setText("Extracting PDF text...");
             orderReaderArea.setText("Extracting text from PDF, please wait...");
             
             new Thread(() -> {
-                try (PDDocument pdfDoc = PDDocument.load(new File(doc.getLocalPath()))) {
-                    PDFTextStripper stripper = new PDFTextStripper();
-                    String extractedText = stripper.getText(pdfDoc);
+                try {
+                    String extractedText;
+                    if (doc.getLocalPath() == null || doc.getLocalPath().isBlank()) {
+                        extractedText = "Document has no file associated with it.";
+                    } else {
+                        try (PDDocument pdfDoc = PDDocument.load(new File(doc.getLocalPath()))) {
+                            PDFTextStripper stripper = new PDFTextStripper();
+                            extractedText = stripper.getText(pdfDoc);
+                        }
+                    }
+                    
+                    documentTextCache.put(doc.getDocumentId(), extractedText);
                     
                     Platform.runLater(() -> {
                         orderReaderMeta.setText(String.format("Issued on %s | PDF Document (Selectable Text)", dateStr));
                         orderReaderArea.setText(extractedText);
                         orderReaderArea.setScrollTop(0);
+                        loadAnnotationsForDocument(doc.getDocumentId(), orderReaderArea, orderAnnotationsContainer);
                     });
                 } catch (Exception e) {
                     e.printStackTrace();
@@ -803,10 +959,12 @@ public class BenchModeView {
         } else {
             new Thread(() -> {
                 String text = readDocumentFile(doc);
+                documentTextCache.put(doc.getDocumentId(), text);
                 Platform.runLater(() -> {
                     orderReaderMeta.setText(String.format("Issued on %s | Size: %.1f KB", dateStr, doc.getFileSize() / 1024.0));
                     orderReaderArea.setText(text);
                     orderReaderArea.setScrollTop(0);
+                    loadAnnotationsForDocument(doc.getDocumentId(), orderReaderArea, orderAnnotationsContainer);
                 });
             }).start();
         }
@@ -1220,6 +1378,56 @@ public class BenchModeView {
             Files.writeString(sdPath, sdText);
             saveDocToDb(sdId, caseId, "Trial Scheduling Directions Order", sdPath);
 
+            // 5. Plaintiff's Supporting Affidavit
+            String paId = UUID.randomUUID().toString();
+            Path paPath = docDir.resolve(paId + ".txt");
+            String paText = String.format("""
+                IN THE MAGISTRATES COURT AT KILUNGU
+                CRIMINAL CASE NO: %s
+                
+                PLAINTIFF'S SUPPORTING AFFIDAVIT
+                
+                I, %s, the Complainant herein, do make oath and state as follows:
+                1. I am a citizen of Kenya residing in Kilungu and the Complainant in this matter.
+                2. On the material date, I was at my place of business when the Accused, %s, approached me and committed the offence.
+                3. The actions of the Accused were willful, malicious, and caused significant loss and distress.
+                4. I pray that this Honorable Court finds the Accused guilty and grants appropriate remedies.
+                5. What is stated herein is true to the best of my knowledge, information, and belief.
+                
+                SWORN AT KILUNGU BY THE DEPONENT.
+                """,
+                c.getCaseNumber(),
+                or(c.getComplainantName()),
+                or(c.getAccusedName())
+            );
+            Files.writeString(paPath, paText);
+            saveDocToDb(paId, caseId, "Plaintiff's Supporting Affidavit", paPath);
+
+            // 6. Defendant's Replying Affidavit
+            String daId = UUID.randomUUID().toString();
+            Path daPath = docDir.resolve(daId + ".txt");
+            String daText = String.format("""
+                IN THE MAGISTRATES COURT AT KILUNGU
+                CRIMINAL CASE NO: %s
+                
+                DEFENDANT'S REPLYING AFFIDAVIT
+                
+                I, %s, the Accused herein, do make oath and state as follows:
+                1. I am the Accused Person in this matter and fully competent to swear this Affidavit.
+                2. I deny each and every allegation of fact made in the Plaintiff's Supporting Affidavit.
+                3. On the material date, I was not in Kilungu and have a verifiable alibi to support this.
+                4. The Complainant's allegations are fabricated, malicious, and motivated by business rivalry.
+                5. I pray that this Honorable Court dismisses the charges with costs.
+                6. What is stated herein is true to the best of my knowledge.
+                
+                SWORN AT KILUNGU BY THE DEPONENT.
+                """,
+                c.getCaseNumber(),
+                or(c.getAccusedName())
+            );
+            Files.writeString(daPath, daText);
+            saveDocToDb(daId, caseId, "Defendant's Replying Affidavit", daPath);
+
         } catch (IOException e) {
             e.printStackTrace();
         }
@@ -1255,5 +1463,540 @@ public class BenchModeView {
 
     private String or(String s) {
         return (s != null && !s.isBlank()) ? s : "\u2014";
+    }
+
+    private void toggleAnnotations(SplitPane split, VBox sidebar, Button toggleBtn) {
+        boolean show = !split.getItems().contains(sidebar);
+        if (show) {
+            split.getItems().add(sidebar);
+            split.setDividerPositions(0.68);
+            toggleBtn.setStyle("-fx-background-color: " + tm.sidebarActive() + "; -fx-background-radius: 4; -fx-padding: 4;");
+            
+            // Proactively load annotations when expanding sidebar
+            if (sidebar == pleadingAnnotationsSidebar && activePleadingDoc != null) {
+                loadAnnotationsForDocument(activePleadingDoc.getDocumentId(), pleadingReaderArea, pleadingAnnotationsContainer);
+            } else if (sidebar == orderAnnotationsSidebar && activeOrderDoc != null) {
+                loadAnnotationsForDocument(activeOrderDoc.getDocumentId(), orderReaderArea, orderAnnotationsContainer);
+            }
+        } else {
+            split.getItems().remove(sidebar);
+            toggleBtn.setStyle("-fx-background-color: transparent; -fx-padding: 4;");
+        }
+    }
+
+    private VBox buildAnnotationsSidebar(String classification, TextArea area, VBox container) {
+        VBox sidebar = new VBox(10);
+        sidebar.setPrefWidth(220);
+        sidebar.setMinWidth(220);
+        sidebar.setMaxWidth(300);
+        sidebar.setPadding(new Insets(10));
+        
+        String borderCol = tm.sidebarSep();
+        sidebar.setStyle(String.format("""
+            -fx-background-color: %s;
+            -fx-border-color: transparent transparent transparent %s;
+            -fx-border-width: 0 0 0 1;
+        """, tm.sidebarBg(), borderCol));
+        
+        Label title = new Label("DIGITAL STICKY NOTES");
+        title.setFont(Font.font("System", FontWeight.BOLD, 10));
+        title.setTextFill(Color.web(classification.equals("Pleading") ? tm.accentBlue() : tm.accentOrange()));
+        
+        Button addAnnBtn = new Button("Add Sticky Note", new FontIcon(Feather.PLUS));
+        addAnnBtn.getStyleClass().addAll("small", "accent");
+        addAnnBtn.setMaxWidth(Double.MAX_VALUE);
+        addAnnBtn.setOnAction(e -> {
+            String docId = classification.equals("Pleading") ? 
+                (activePleadingDoc != null ? activePleadingDoc.getDocumentId() : null) :
+                (activeOrderDoc != null ? activeOrderDoc.getDocumentId() : null);
+            openAddAnnotationDialog(docId, area, container);
+        });
+        
+        ScrollPane scroll = new ScrollPane(container);
+        scroll.setFitToWidth(true);
+        VBox.setVgrow(scroll, Priority.ALWAYS);
+        scroll.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
+        
+        sidebar.getChildren().addAll(title, addAnnBtn, scroll);
+        return sidebar;
+    }
+
+    private VBox createAnnotationCard(CaseAnnotation ann, TextArea area, VBox container) {
+        VBox card = new VBox(6);
+        card.setPadding(new Insets(10));
+        card.setCursor(javafx.scene.Cursor.HAND);
+        
+        String cardBg;
+        String borderCol;
+        String textCol;
+        
+        boolean isDark = tm.isDark();
+        String c = ann.getColor().toLowerCase();
+        
+        if (c.contains("green")) {
+            cardBg = isDark ? "#122a1b" : "#f1faf2";
+            borderCol = isDark ? "#2d7e48" : "#34a853";
+            textCol = isDark ? "#a3e2bb" : "#1b5e20";
+        } else if (c.contains("pink")) {
+            cardBg = isDark ? "#351528" : "#fbf2f6";
+            borderCol = isDark ? "#a23c72" : "#e91e63";
+            textCol = isDark ? "#f3bad6" : "#880e4f";
+        } else if (c.contains("blue")) {
+            cardBg = isDark ? "#14253a" : "#f2f7fc";
+            borderCol = isDark ? "#3b78c2" : "#2196f3";
+            textCol = isDark ? "#b2d4f8" : "#0d47a1";
+        } else { // Yellow / Default
+            cardBg = isDark ? "#2c2813" : "#fefdf2";
+            borderCol = isDark ? "#8f7a22" : "#fbc02d";
+            textCol = isDark ? "#ebd78c" : "#f57f17";
+        }
+        
+        card.setStyle(String.format("""
+            -fx-background-color: %s;
+            -fx-border-color: transparent transparent transparent %s;
+            -fx-border-width: 0 0 0 4;
+            -fx-background-radius: 4;
+            -fx-border-radius: 0 4 4 0;
+            -fx-effect: dropshadow(three-pass-box, rgba(0,0,0,0.05), 2, 0, 0, 1);
+        """, cardBg, borderCol));
+        
+        HBox header = new HBox(4);
+        header.setAlignment(Pos.CENTER_LEFT);
+        
+        Label badge = new Label(ann.getLegalPoint().toUpperCase());
+        badge.setFont(Font.font("System", FontWeight.BOLD, 9));
+        badge.setStyle(String.format("""
+            -fx-background-color: %s;
+            -fx-text-fill: #ffffff;
+            -fx-padding: 2 6;
+            -fx-background-radius: 3;
+        """, borderCol));
+        
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        
+        Button editBtn = new Button();
+        FontIcon editIcon = new FontIcon(Feather.EDIT_2);
+        editIcon.setIconSize(10);
+        editIcon.setIconColor(Color.web(tm.sidebarMuted()));
+        editBtn.setGraphic(editIcon);
+        editBtn.setStyle("-fx-background-color: transparent; -fx-padding: 2; -fx-cursor: hand;");
+        editBtn.setTooltip(new Tooltip("Edit note"));
+        editBtn.setOnAction(e -> {
+            e.consume();
+            openEditAnnotationDialog(ann, area, container);
+        });
+        
+        Button delBtn = new Button();
+        FontIcon delIcon = new FontIcon(Feather.TRASH_2);
+        delIcon.setIconSize(10);
+        delIcon.setIconColor(Color.web(tm.accentRed()));
+        delBtn.setGraphic(delIcon);
+        delBtn.setStyle("-fx-background-color: transparent; -fx-padding: 2; -fx-cursor: hand;");
+        delBtn.setTooltip(new Tooltip("Delete annotation"));
+        delBtn.setOnAction(e -> {
+            e.consume();
+            annotationDao.deleteAnnotation(ann.getAnnotationId());
+            loadAnnotationsForDocument(ann.getDocumentId(), area, container);
+        });
+        
+        header.getChildren().addAll(badge, spacer, editBtn, delBtn);
+        
+        String quoteText = ann.getHighlightedText();
+        if (quoteText.length() > 80) quoteText = quoteText.substring(0, 78) + "...";
+        Label quoteLbl = new Label("\"" + quoteText + "\"");
+        quoteLbl.setFont(Font.font("System", 11));
+        quoteLbl.setStyle("-fx-font-style: italic;");
+        quoteLbl.setTextFill(Color.web(isDark ? "#b0b0b0" : "#666666"));
+        quoteLbl.setWrapText(true);
+        
+        Label noteLbl = new Label(ann.getNoteText());
+        noteLbl.setFont(Font.font("System", 12));
+        noteLbl.setTextFill(Color.web(isDark ? "#e0e0e0" : "#333333"));
+        noteLbl.setWrapText(true);
+        
+        card.getChildren().addAll(header, quoteLbl, noteLbl);
+        
+        card.setOnMouseClicked(e -> {
+            area.requestFocus();
+            area.selectRange(ann.getStartChar(), ann.getEndChar());
+        });
+        
+        return card;
+    }
+
+    private void openAddAnnotationDialog(String documentId, TextArea area, VBox container) {
+        if (documentId == null) {
+            Alert alert = new Alert(Alert.AlertType.WARNING, "No active document loaded.");
+            DialogUtil.applyIcon(alert);
+            alert.showAndWait();
+            return;
+        }
+        
+        IndexRange range = area.getSelection();
+        if (range.getLength() == 0) {
+            Alert alert = new Alert(Alert.AlertType.WARNING, "Please highlight some text in the reader first.");
+            DialogUtil.applyIcon(alert);
+            alert.showAndWait();
+            return;
+        }
+        
+        String snippet = area.getSelectedText();
+        
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.setTitle("Add Smart Sticky Note");
+        dialog.setHeaderText("Tag legal points & add judicial sticky notes");
+        DialogUtil.applyIcon(dialog);
+        
+        VBox layout = new VBox(10);
+        layout.setPadding(new Insets(14));
+        layout.setPrefWidth(450);
+        
+        Label snippetLabel = new Label("Highlighted Text:");
+        snippetLabel.setFont(Font.font("System", FontWeight.BOLD, 11));
+        
+        Label snippetText = new Label("\"" + (snippet.length() > 150 ? snippet.substring(0, 147) + "..." : snippet) + "\"");
+        snippetText.setStyle("-fx-font-style: italic; -fx-background-color: " + (tm.isDark() ? "#2b2b2b" : "#f5f5f5") + "; -fx-padding: 8; -fx-background-radius: 4;");
+        snippetText.setWrapText(true);
+        snippetText.setMaxWidth(Double.MAX_VALUE);
+        
+        Label pointLabel = new Label("Legal Point Classification:");
+        pointLabel.setFont(Font.font("System", FontWeight.BOLD, 11));
+        
+        ComboBox<String> pointCombo = new ComboBox<>(FXCollections.observableArrayList(
+            "Fact Dispute", "Evidence Admissibility", "Precedent/Case Law", 
+            "Statutory Provision", "Constitutional Right", "Procedural Defect", "Other"
+        ));
+        pointCombo.setValue("Fact Dispute");
+        pointCombo.setMaxWidth(Double.MAX_VALUE);
+        
+        Label colorLabel = new Label("Sticky Note Color:");
+        colorLabel.setFont(Font.font("System", FontWeight.BOLD, 11));
+        
+        ComboBox<String> colorCombo = new ComboBox<>(FXCollections.observableArrayList(
+            "Yellow", "Green", "Pink", "Blue"
+        ));
+        colorCombo.setValue("Yellow");
+        colorCombo.setMaxWidth(Double.MAX_VALUE);
+        
+        Label noteLabel = new Label("Judges Sticky Note / Remarks:");
+        noteLabel.setFont(Font.font("System", FontWeight.BOLD, 11));
+        
+        TextArea noteArea = new TextArea();
+        noteArea.setPromptText("Enter your sticky note or legal commentary on this point...");
+        noteArea.setPrefRowCount(4);
+        noteArea.setWrapText(true);
+        
+        layout.getChildren().addAll(snippetLabel, snippetText, pointLabel, pointCombo, colorCombo == null ? new Label() : colorLabel, colorCombo, noteLabel, noteArea);
+        dialog.getDialogPane().setContent(layout);
+        
+        dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+        
+        Button okBtn = (Button) dialog.getDialogPane().lookupButton(ButtonType.OK);
+        okBtn.getStyleClass().add("accent");
+        okBtn.setText("Save Note");
+        
+        okBtn.addEventFilter(javafx.event.ActionEvent.ACTION, ev -> {
+            if (noteArea.getText().isBlank()) {
+                Alert alert = new Alert(Alert.AlertType.WARNING, "Please enter some note content.");
+                DialogUtil.applyIcon(alert);
+                alert.showAndWait();
+                ev.consume();
+            }
+        });
+        
+        dialog.showAndWait().ifPresent(bt -> {
+            if (bt == ButtonType.OK) {
+                CaseAnnotation ann = new CaseAnnotation();
+                ann.setDocumentId(documentId);
+                ann.setStartChar(range.getStart());
+                ann.setEndChar(range.getEnd());
+                ann.setHighlightedText(snippet);
+                ann.setNoteText(noteArea.getText());
+                ann.setColor(colorCombo.getValue());
+                ann.setLegalPoint(pointCombo.getValue());
+                
+                annotationDao.insertAnnotation(ann);
+                loadAnnotationsForDocument(documentId, area, container);
+                
+                // Automatically open sidebar if not already showing
+                SplitPane split = (container == pleadingAnnotationsContainer) ? pleadingSplitPane : orderSplitPane;
+                VBox sidebar = (container == pleadingAnnotationsContainer) ? pleadingAnnotationsSidebar : orderAnnotationsSidebar;
+                Button toggle = (container == pleadingAnnotationsContainer) ? togglePleadingAnnotationsBtn : toggleOrderAnnotationsBtn;
+                if (!split.getItems().contains(sidebar)) {
+                    toggleAnnotations(split, sidebar, toggle);
+                }
+            }
+        });
+    }
+
+    private void openEditAnnotationDialog(CaseAnnotation ann, TextArea area, VBox container) {
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.setTitle("Edit Sticky Note");
+        dialog.setHeaderText("Modify your judicial sticky note");
+        DialogUtil.applyIcon(dialog);
+        
+        VBox layout = new VBox(10);
+        layout.setPadding(new Insets(14));
+        layout.setPrefWidth(450);
+        
+        Label snippetLabel = new Label("Highlighted Text:");
+        snippetLabel.setFont(Font.font("System", FontWeight.BOLD, 11));
+        
+        String snippet = ann.getHighlightedText();
+        Label snippetText = new Label("\"" + (snippet.length() > 150 ? snippet.substring(0, 147) + "..." : snippet) + "\"");
+        snippetText.setStyle("-fx-font-style: italic; -fx-background-color: " + (tm.isDark() ? "#2b2b2b" : "#f5f5f5") + "; -fx-padding: 8; -fx-background-radius: 4;");
+        snippetText.setWrapText(true);
+        snippetText.setMaxWidth(Double.MAX_VALUE);
+        
+        Label pointLabel = new Label("Legal Point Classification:");
+        pointLabel.setFont(Font.font("System", FontWeight.BOLD, 11));
+        
+        ComboBox<String> pointCombo = new ComboBox<>(FXCollections.observableArrayList(
+            "Fact Dispute", "Evidence Admissibility", "Precedent/Case Law", 
+            "Statutory Provision", "Constitutional Right", "Procedural Defect", "Other"
+        ));
+        pointCombo.setValue(ann.getLegalPoint());
+        pointCombo.setMaxWidth(Double.MAX_VALUE);
+        
+        Label colorLabel = new Label("Sticky Note Color:");
+        colorLabel.setFont(Font.font("System", FontWeight.BOLD, 11));
+        
+        ComboBox<String> colorCombo = new ComboBox<>(FXCollections.observableArrayList(
+            "Yellow", "Green", "Pink", "Blue"
+        ));
+        colorCombo.setValue(ann.getColor());
+        colorCombo.setMaxWidth(Double.MAX_VALUE);
+        
+        Label noteLabel = new Label("Judges Sticky Note / Remarks:");
+        noteLabel.setFont(Font.font("System", FontWeight.BOLD, 11));
+        
+        TextArea noteArea = new TextArea(ann.getNoteText());
+        noteArea.setPrefRowCount(4);
+        noteArea.setWrapText(true);
+        
+        layout.getChildren().addAll(snippetLabel, snippetText, pointLabel, pointCombo, colorLabel, colorCombo, noteLabel, noteArea);
+        dialog.getDialogPane().setContent(layout);
+        
+        dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+        
+        Button okBtn = (Button) dialog.getDialogPane().lookupButton(ButtonType.OK);
+        okBtn.getStyleClass().add("accent");
+        okBtn.setText("Save Changes");
+        
+        okBtn.addEventFilter(javafx.event.ActionEvent.ACTION, ev -> {
+            if (noteArea.getText().isBlank()) {
+                Alert alert = new Alert(Alert.AlertType.WARNING, "Please enter some note content.");
+                DialogUtil.applyIcon(alert);
+                alert.showAndWait();
+                ev.consume();
+            }
+        });
+        
+        dialog.showAndWait().ifPresent(bt -> {
+            if (bt == ButtonType.OK) {
+                ann.setNoteText(noteArea.getText());
+                ann.setColor(colorCombo.getValue());
+                ann.setLegalPoint(pointCombo.getValue());
+                
+                annotationDao.updateAnnotation(ann);
+                loadAnnotationsForDocument(ann.getDocumentId(), area, container);
+            }
+        });
+    }
+
+    private void setupTextAreaContextMenu(TextArea area, String classification) {
+        ContextMenu menu = new ContextMenu();
+        
+        MenuItem addNoteItem = new MenuItem("Add Sticky Note...");
+        FontIcon noteIcon = new FontIcon(Feather.EDIT_3);
+        noteIcon.setIconSize(13);
+        addNoteItem.setGraphic(noteIcon);
+        addNoteItem.setOnAction(e -> {
+            if (classification.equals("Pleading")) {
+                if (activePleadingDoc != null) {
+                    openAddAnnotationDialog(activePleadingDoc.getDocumentId(), area, pleadingAnnotationsContainer);
+                }
+            } else {
+                if (activeOrderDoc != null) {
+                    openAddAnnotationDialog(activeOrderDoc.getDocumentId(), area, orderAnnotationsContainer);
+                }
+            }
+        });
+        
+        Menu highlightMenu = new Menu("Highlight Selection");
+        FontIcon brushIcon = new FontIcon(Feather.TYPE);
+        brushIcon.setIconSize(13);
+        highlightMenu.setGraphic(brushIcon);
+        
+        MenuItem hiYellow = new MenuItem("Yellow Highlight");
+        hiYellow.setOnAction(e -> addQuickHighlight(area, classification, "Yellow"));
+        MenuItem hiGreen = new MenuItem("Green Highlight");
+        hiGreen.setOnAction(e -> addQuickHighlight(area, classification, "Green"));
+        MenuItem hiPink = new MenuItem("Pink Highlight");
+        hiPink.setOnAction(e -> addQuickHighlight(area, classification, "Pink"));
+        MenuItem hiBlue = new MenuItem("Blue Highlight");
+        hiBlue.setOnAction(e -> addQuickHighlight(area, classification, "Blue"));
+        
+        highlightMenu.getItems().addAll(hiYellow, hiGreen, hiPink, hiBlue);
+        
+        menu.getItems().addAll(addNoteItem, highlightMenu);
+        
+        area.setContextMenu(menu);
+    }
+    
+    private void addQuickHighlight(TextArea area, String classification, String color) {
+        IndexRange range = area.getSelection();
+        if (range.getLength() == 0) {
+            Toast.showError("Please highlight some text first!");
+            return;
+        }
+        String docId = classification.equals("Pleading") ? 
+            (activePleadingDoc != null ? activePleadingDoc.getDocumentId() : null) :
+            (activeOrderDoc != null ? activeOrderDoc.getDocumentId() : null);
+            
+        if (docId == null) return;
+        
+        CaseAnnotation ann = new CaseAnnotation();
+        ann.setDocumentId(docId);
+        ann.setStartChar(range.getStart());
+        ann.setEndChar(range.getEnd());
+        ann.setHighlightedText(area.getSelectedText());
+        ann.setNoteText("Quick Highlight");
+        ann.setColor(color);
+        ann.setLegalPoint("Other");
+        
+        annotationDao.insertAnnotation(ann);
+        
+        VBox container = classification.equals("Pleading") ? pleadingAnnotationsContainer : orderAnnotationsContainer;
+        loadAnnotationsForDocument(docId, area, container);
+        
+        // Auto show sidebar if hidden
+        SplitPane split = (classification.equals("Pleading")) ? pleadingSplitPane : orderSplitPane;
+        VBox sidebar = (classification.equals("Pleading")) ? pleadingAnnotationsSidebar : orderAnnotationsSidebar;
+        Button toggle = (classification.equals("Pleading")) ? togglePleadingAnnotationsBtn : toggleOrderAnnotationsBtn;
+        if (!split.getItems().contains(sidebar)) {
+            toggleAnnotations(split, sidebar, toggle);
+        }
+    }
+
+    private void loadAnnotationsForDocument(String documentId, TextArea area, VBox container) {
+        if (documentId == null) return;
+        List<CaseAnnotation> list = annotationDao.getAnnotationsForDocument(documentId);
+        Platform.runLater(() -> {
+            container.getChildren().clear();
+            if (list.isEmpty()) {
+                Label placeholder = new Label("No annotations on this document.");
+                placeholder.getStyleClass().add("text-muted");
+                placeholder.setStyle("-fx-font-style: italic; -fx-padding: 10;");
+                container.getChildren().add(placeholder);
+                return;
+            }
+            
+            for (CaseAnnotation ann : list) {
+                VBox card = createAnnotationCard(ann, area, container);
+                container.getChildren().add(card);
+            }
+        });
+    }
+
+    private void updateCompareButtonState() {
+        if (compareBtn == null) return;
+        
+        Platform.runLater(() -> {
+            CaseDocument activeDoc = activePleadingDoc;
+            if (activeDoc == null) {
+                compareBtn.setDisable(true);
+                return;
+            }
+            
+            CaseDocument match = findMatchingResponse(activeDoc);
+            compareBtn.setDisable(match == null);
+        });
+    }
+
+    private CaseDocument findMatchingResponse(CaseDocument activeDoc) {
+        String activeName = activeDoc.getName().toLowerCase();
+        boolean isPlaintiff = activeName.contains("plaintiff") || activeName.contains("complainant") 
+                           || activeName.contains("petition") || activeName.contains("plaint") || activeName.contains("affidavit");
+        boolean isDefendant = activeName.contains("defendant") || activeName.contains("accused") 
+                           || activeName.contains("response") || activeName.contains("reply") || activeName.contains("defense");
+        
+        if (!isPlaintiff && !isDefendant) return null;
+        
+        for (CaseDocument d : pleadings) {
+            if (d.getDocumentId().equals(activeDoc.getDocumentId())) continue;
+            String name = d.getName().toLowerCase();
+            
+            if (isPlaintiff) {
+                boolean dMatch = name.contains("defendant") || name.contains("accused") 
+                              || name.contains("response") || name.contains("reply") || name.contains("defense");
+                if (dMatch) {
+                    if (activeName.contains("affidavit") && name.contains("affidavit")) {
+                        return d;
+                    }
+                    if (activeName.contains("plaint") && (name.contains("defense") || name.contains("reply"))) {
+                        return d;
+                    }
+                    return d;
+                }
+            } else {
+                boolean pMatch = name.contains("plaintiff") || name.contains("complainant") 
+                              || name.contains("petition") || name.contains("plaint") || name.contains("affidavit");
+                if (pMatch) {
+                    if (activeName.contains("affidavit") && name.contains("affidavit")) {
+                        return d;
+                    }
+                    return d;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void startComparisonMode() {
+        CaseDocument activeDoc = activePleadingDoc;
+        if (activeDoc == null) return;
+        
+        CaseDocument match = findMatchingResponse(activeDoc);
+        if (match == null) return;
+        
+        isComparingResponse = true;
+        savedOrderDoc = activeOrderDoc;
+        
+        Platform.runLater(() -> {
+            loadOrderContent(match);
+            
+            orderReaderTitle.setText("COMPARING RESPONSE: " + match.getName());
+            orderReaderMeta.setText("Loaded side-by-side with " + activeDoc.getName() + " | Click 'Back to Orders' to restore.");
+            
+            orderSelector.setDisable(true);
+            backToOrdersBtn.setVisible(true);
+            backToOrdersBtn.setManaged(true);
+            
+            compareBtn.setStyle("-fx-background-color: " + tm.sidebarActive() + "; -fx-cursor: hand; -fx-padding: 6;");
+            
+            Toast.showSuccess("Loaded comparison side-by-side!");
+        });
+    }
+
+    private void stopComparisonMode() {
+        if (!isComparingResponse) return;
+        isComparingResponse = false;
+        
+        Platform.runLater(() -> {
+            orderSelector.setDisable(false);
+            backToOrdersBtn.setVisible(false);
+            backToOrdersBtn.setManaged(false);
+            compareBtn.setStyle("-fx-background-color: transparent; -fx-cursor: hand; -fx-padding: 6;");
+            
+            if (savedOrderDoc != null) {
+                loadOrderContent(savedOrderDoc);
+            } else {
+                clearOrderReader();
+            }
+            savedOrderDoc = null;
+            Toast.showSuccess("Restored past orders view.");
+        });
     }
 }
