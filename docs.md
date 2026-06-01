@@ -74,3 +74,10 @@ graph TD
 1. Go to **Reports** -> **Weekly Cause List**.
 2. Select a day where the new case is listed. Verify that the case contains the advocate details under the parties name in the preview.
 3. Click **Email to Advocates**. Verify the simulated email broadcast sends correctly to the counselors.
+
+---
+
+## 🐛 Bug Fix: Stuck M-Pesa STK Dialog
+We resolved the issue where the progress modal became stuck on *"Awaiting customer PIN on handset..."* even though the transaction successfully completed in the background:
+- **Root Cause**: JavaFX `Dialog` requires at least one `ButtonType` to be added to its `DialogPane` to support programmatic close events correctly. Because no button type was added to the spinner dialog, the system was unable to close the modal programmatically upon transaction completion.
+- **Resolution**: Added a hidden `ButtonType` to the progress dialogs in both `RegistryPortalView.java` and `CaseDetailView.java`. The button is visually hidden so clerks only see the loading spinner, but it enables programmatic closure immediately upon receiving the callback notification.

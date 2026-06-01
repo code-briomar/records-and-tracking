@@ -829,6 +829,15 @@ public class CaseDetailView {
         spinDialog.initModality(Modality.APPLICATION_MODAL);
         DialogUtil.applyIcon(spinDialog);
 
+        // Add a hidden button type so JavaFX permits programmatic closing of the dialog.
+        ButtonType closeType = new ButtonType("Close", ButtonBar.ButtonData.CANCEL_CLOSE);
+        spinDialog.getDialogPane().getButtonTypes().add(closeType);
+        javafx.scene.Node closeBtn = spinDialog.getDialogPane().lookupButton(closeType);
+        if (closeBtn != null) {
+            closeBtn.setVisible(false);
+            closeBtn.setManaged(false);
+        }
+
         VBox box = new VBox(16);
         box.setAlignment(Pos.CENTER);
         box.setPadding(new Insets(24));
